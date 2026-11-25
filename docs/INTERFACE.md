@@ -388,6 +388,45 @@ rounded to step multiples, so round handle values land **exactly** — MS step =
   `refreshLabels()` keeps only FBXO31-dependent (and pinned) gene labels — every "other"/independent
   label is skipped. No re-layout of data, just a `scene.annotations` rebuild. Config `LABELS_ON` sets the
   state on load (see the config list below).
+- **Pin search: paste a list** (2026-11-25, user request) — a `paste` listener on `#gene-search`. A pasted text
+  with a character outside `[\w.-]` is a list: the page splits it on those characters and matches each name with
+  `exactMatch` (genes, then compounds; exact, any case), as Enter does. It pushes the new names into `pinnedGenes`
+  / `pinnedCompounds`, then calls `redrawPins()` and `renderBox()` one time (one `Plotly.redraw`, also for 200
+  names). The note "N of M pinned · not found: …" goes into `#gene-ac` as an `.ac-empty` line, set with
+  `textContent` because the text comes from the clipboard. One name keeps the normal paste and the autocomplete.
+  The session file and the Link keep the pins as before. The Hide box has no list paste.
+- **PNG button** (2026-11-25, user request) — `#plot-dl`, a `<button>` with the volcano download icon at the end
+  of the Display row. A click opens `showSaveFilePicker` at once, because the browser permits the dialog only
+  during the click, and the export takes 3 to 4 s on the real data. Then `plotPng()` calls `Plotly.toImage` on a
+  figure object: shallow copies of `gd.data`, a JSON copy of `gd.layout` and `config.plotGlPixelRatio = k`, at the
+  `gd._fullLayout` size (1500 x 900) and `scale` k, where `k = PNG_DPI / 96` (3.125 at the default 300 dpi). Thus
+  the gl3d scene, the `scene.annotations` labels and the legend come out sharp and as shown (camera, filters, V/D
+  colours). `drawKey` draws the HTML size key
+  (`#size-legend`) from its computed styles and from the rects of its dots and texts. It puts the key above the
+  gene legend, as `positionSizeLegend` does, but without the clamp to the window. `trimWhite` cuts the image to
+  its non-white pixels (a channel < 245) plus 16 px. `tagDpi` puts a `pHYs` chunk (`PNG_DPI`, in pixels per
+  metre) just after the IHDR chunk, so an image program reads 300 dpi and the screen size. A closed dialog makes
+  no image. With no dialog (Firefox, Safari) or after another dialog error, `saveBlob` downloads the file.
+  `.busy` blocks a second click. The save flow is `savePngHook(only, el)`, shared with the modebar camera. Why a
+  button: the layout keeps its explicit size (`plot_3d_interface(width=1500, height=900)`), so `Plots.resize`
+  does nothing, and the Plotly modebar sat at the right edge of the 1500 px figure (off screen in a 1920 px
+  window; now docked, see the next item).
+- **Modebar dock** (2026-11-25, user request) — `positionModebar()` puts the Plotly `.modebar` 6 px above the size
+  key (`#size-legend`; else above the gene legend), with the same left edge. It moves the modebar left when the
+  modebar would pass the right edge of the window (12 px margin), because the modebar (about 224 px) is wider
+  than the key. `positionSizeLegend()` calls it at its end, so the dock follows the key on load, on `resize` and
+  on each `plotly_afterplot`. The key is a fixed page element above the plot, so a Plotly tip under a button
+  would go behind it. A CSS rule therefore opens the tips of the modebar buttons upward (`bottom: 110%`, arrow
+  down). The tip then ends at the bottom of the tab bar (32 px).
+- **Modebar camera: the plot only** (2026-11-25, user request) — Plotly's `toImage` camera saved the whole
+  1500 x 900 figure (the legend and the empty space) at 96 dpi. Before the display block, the page sets
+  `gd._context.modeBarButtons` to Plotly's gl3d default groups with a custom first button (`plotOnly`, the camera
+  icon, tip "Save the plot only as a PNG (300 dpi)"). The first relayout (`setMode`/`fitBox` at load) builds the
+  modebar again with it. A click calls `savePngHook(true, button)`: `plotPng(true)` sets `showlegend: false`, fixes
+  `margin` to the on-screen `_fullLayout._size` (`autoexpand: false`, so the scene keeps its size) and skips the
+  size key. The plot region is pixel-equal to the PNG button image (checked headless, 2D and 3D). File name
+  `Px_explorer_<2D|3D>_plot_<YYYYMMDD>_<HHMM>.png`. Plotly 3 shows `hoverClosest3d` only on request, so the list
+  leaves it out.
 - **Leader-line label declutter (2D + labels-off)** — with the labels toggle off in the 2D view,
   `declutterLabels()` spreads the (few) dependent labels so they don't overlap and draws a short arrow
   from each moved label back to its dot. It measures the *rendered* label boxes (gl3d annotations are
@@ -574,6 +613,9 @@ while `valCatShown.rest` is false. The `.iface` session does not save `valCatSho
   `plot_3d_interface(hot_targets=)`. The build keeps the genes that the page holds (`__GENE_COMPOUNDS__` keys and
   the Compound table genes), matched in any case and written in the page spelling, into `__HOT_TARGETS__`, and
   prints `[hot_targets] N of M hot targets are in the page`. Empty or absent: no list and no Targets toggle.
+- **`PNG_DPI`** (2026-11-25) — the resolution of the Explorer PNG exports (the modebar camera and the PNG button),
+  in pixels per inch at the on-screen size (default 300). `build_interface` passes it as `plot_3d_interface(png_dpi=)`,
+  which injects `__PNG_DPI__`. The page renders at `PNG_DPI / 96` and writes the value into the PNG `pHYs` chunk.
 - **`PUBLISH_DEV_URL`** (2026-11-09) — the dev site. `build_interface` passes its URL path as
   `plot_3d_interface(dev_path=)`, which injects `__DEV_PATH__` (`""` when absent). At `DOMContentLoaded`, if
   `location.pathname` starts with it, the page adds "DEV - " to the tab title and a fixed `#ifx-dev` tag at the

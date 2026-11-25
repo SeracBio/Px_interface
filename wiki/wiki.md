@@ -3,6 +3,87 @@ _Durable, aggregate memory of this repo — read at session start. Aggregate onl
 
 ## Where we are now
 - **Focus:** building the per-gene 3D Px interface (`Serac_Px_interface.html`) via `fn.plot_3d_interface`.
+- **Pin search: paste a list (2026-11-25, STE; user request "BRAF, EGFR"): built and tested, NOT published.**
+  A paste into "search or paste a list to pin…" with a separator (any character outside `[\w.-]`) pins every gene
+  or compound that `exactMatch` finds (exact, any case, as Enter), with one `Plotly.redraw`. A note in the
+  dropdown gives "N of M pinned · not found: …". One name keeps the autocomplete. Synthetic checks with a real
+  clipboard + Ctrl+V: a 5-name list with a lower-case name, a missing name and a repeat gives "3 of 4 pinned";
+  the same paste again adds no duplicate; a compound + a gene pins both; 200 names pin with one redraw (1.2 s
+  for the whole step, which includes a fixed 1 s wait); no JS error. 162 tests OK (new
+  `test_pin_search_pastes_a_list`).
+- **Explorer plot PNG exports + modebar dock (2026-11-25, STE; user requests): the user found the PNG button
+  "great", the dock "awesome" and the plot-only camera "very good". NONE of it is published yet.**
+  Camera = the plot only (user: the snapshot icon took "the whole screen rather than simply the MS score vs
+  association score", and asked for "dpi > 200"): before the display block, the page sets
+  `gd._context.modeBarButtons` to Plotly's gl3d default groups with a custom first button `plotOnly` (camera icon);
+  the load relayout builds the modebar again with it. A click calls `savePngHook(true, button)`: `plotPng(true)`
+  hides the legend, fixes the margins to the on-screen `_fullLayout._size` (`autoexpand: false`) and skips the size
+  key. Both exports now render at `PNG_DPI / 96` (new config `PNG_DPI`, default 300, so 3.125x) and carry a `pHYs`
+  chunk (`tagDpi`), so image programs read 300 dpi at the screen size. Plotly 3 shows `hoverClosest3d` only on
+  request, so the list leaves it out (the same buttons as before). Synthetic checks (289 genes, all filters, one
+  pin): camera 2D 1891 x 1867 and 3D 2737 x 2676; PNG button 2D 2800 x 1867 and 3D 2960 x 2708; all 300 dpi,
+  chunks IHDR, pHYs, sRGB with valid CRCs; the plot region is pixel-equal in the two images; the page does not
+  change; the dock does not change; no JS error. In 3D the image cuts the cube where the screen view cuts it.
+  161 tests OK (new `test_modebar_camera_saves_plot_only`).
+  Modebar dock (user: "the action panel is
+  a little bit too far right ... pin it on top of the legend div"): `positionModebar()` (called at the end of
+  `positionSizeLegend`, so on load, resize and each afterplot) puts the Plotly modebar 6 px above the size key,
+  with the same left edge, kept 12 px inside the window. The key is a fixed page element above the plot, so the
+  modebar tips (below the buttons by default) went behind it: a CSS rule opens them upward. Synthetic checks:
+  1920 px window, left edge = key left edge, gap 6 px, also in 3D and after a resize; 1500 px window, moved
+  43 px left (the modebar is 224 px wide, the key 181 px); the "Zoom" tip ends at the tab bar (32 px); no JS
+  error. 160 tests OK (new `test_modebar_docked_above_size_key`).
+  PNG button: `#plot-dl` at the end of the Display row (Axes | Color | Labels | icon). The save
+  dialog opens at the click, then `plotPng()` makes the image: `Plotly.toImage` on a figure object
+  (`plotGlPixelRatio` and scale k, the full 1500 x 900 layout), the HTML size key drawn above the gene legend,
+  then a cut to the non-white pixels plus 16 px. Why a button: Plotly's own camera saved the whole 1500 x 900
+  figure at 96 dpi, with the empty margins and without the size key (the camera now saves the plot only, above).
+  Checks at the first version (k = 3): synthetic 2D 2688 x 1792 and 3D 2842 x 2601, the same as the screen; the
+  camera and the page do not change; a closed dialog makes no image; no dialog gives a normal download; it also
+  works on `file://`. Real local test page (timings and sizes only, image not opened, page removed after):
+  12,285 points, 470 labels; dialog at 0 s; 2D 3.1 s (802 KB), 3D 3.8 s (1 MB); no JS error. Before the change
+  of order, the dialog came 3.4 / 4.4 s after the click, near the 5 s limit of Chrome for a dialog after a
+  click. New test `test_plot_png_button`.
+  Next for the user: re-run the build cell `dad5785b`, publish to dev, check, promote.
+- **CDD dates for the undated database experiments (2026-11-19, STE; the port of the MS_ML change, user
+  request): code and tests done. The page changes after a build with `IFACE_OVERWRITE: true` + publish.**
+  Cause: `PX_DATES` (written one time on 2026-10-21 by `build_px_archive`) knows only the experiments of the
+  last Dropbox build, and the database has no date, so `load_rds_fbx` skipped every newer database experiment
+  (1,194 on 2026-11-19). New config `PX_DATES_FROM_CDD: true` (absent = false, so the synthetic test configs
+  never call CDD) and `CDD_PX_PROTOCOL: 121861`. With the key on, `load_rds_fbx` also keeps a database
+  experiment that `PX_DATES` does not date, when the CDD `Date` readout dates its (batch, plate) pair (the
+  exact pair, then the `PwNN` plate in the name; `fn.fbx_dates` / `fn.cdd_pair_value` / `fn.cdd_px_sources`,
+  the same helpers as MS_ML), and keeps the days in `DATA.CDD_DATES`. `combine_datasets` (rds) gives a plate
+  that `PX_DATES` does not date the earliest CDD day of its experiments; a plate that `PX_DATES` dates keeps
+  that date, and `PLATE_DATE_OVERRIDES` still wins. A new main-table experiment gets the formula MS score.
+  **Real data** (counts only, without the measure table): 823 experiments get a CDD day, so the skipped
+  database experiments drop from 1,194 to 371. The 823 sit on 21 plates: 1 that `PX_DATES` dates (it keeps
+  its date) and 20 new ones (2026-08-18: 18 plates, 2026-10-07: 2; no plate has two days; 1 has VM / KO / MLN
+  / Eval in its name). The newest plate day becomes 2026-10-07, but `SHOW_PLATE: ['validation 20261006']`
+  keeps the default tick. The CDD `Date` is a batch date, not the screen day (corrected the same day; see the
+  next item). **Tests:** 158 OK (new: `TestCddDates` ×4, and
+  `TestRdsSource.test_cdd_dates_undated_experiment` with a fake CDD; `test_undated_experiment_skipped` still
+  holds with the key off). Not needed here: the glues-plate bug that is open in MS_ML, because
+  `_ensure_plate` fills the plate of a glues row from its contrast name.
+- **Publication dates of the Px plates: what RDS, Dropbox and CDD hold (2026-11-19, STE; user question;
+  read-only, counts only).** (1) **Dropbox** is the only source with publication dates: each `Data_Prototype` /
+  `JSC_Demo` tranche folder is named by its export day, and its files arrived 0 to 3 days later (`20261006`:
+  files of 2026-10-08/09). Dropbox stops at `20261006`; `tmp` is empty, and `dedup_20270724` is a copy of the
+  2026-07-24 tranche. `PX_DATES` holds these days. (2) **RDS** has no date: no date or time column in any
+  table, and `track_commit_timestamp` is off (Postgres 18.3), so `pg_xact_commit_timestamp` fails. Only the
+  insert order is left: `px_fbx_report` came in 64 insert transactions (`xmin`), and the undated plates (the
+  Pw189–Pw249 group, Pw230, 16 `…VD_WT` / `…VD_KO` plates) went in after the 2026-08-14 plates and before the
+  2026-10-06 DG plates. (3) **CDD:** the `Date` readout (Text, required, added 2026-03-25) is a batch date that
+  the upload files give a group of plates: 2026-05-19 (3,171 rows; every plate of the tranches 2026-06-16 to
+  2026-07-14, 28 to 56 days before their export; the same day as the Dropbox folder `20260519_FBXOscreening`),
+  2026-07-24 (2,831), 2025-07-31 (1,136 = every BMS row), 2026-08-18 (1,084), 2026-10-07 (883: the 2026-10-06
+  tranche, one day after). Four 2026-08-12 plates and two 2026-08-14 plates carry 2026-08-18, after their
+  export. The run dates are upload days (four runs on 2026-11-16 loaded 10,395 of the 10,973 rows again); the
+  source file names carry a day (`20261007_SERAC_newscreening_CDDVault_updated.csv`, …). **So** no source gives
+  the publication day of a plate that never reached Dropbox. The CDD batch date (2026-08-18 for the Pw2xx group)
+  falls in the window of the RDS insert order, so those plates sort in the right place. A real date needs an
+  upload timestamp in the database (a `created_at` column with `DEFAULT now()`, or `track_commit_timestamp =
+  on`); it would date new uploads only.
 - **Volcano gene search + PNG download (2026-11-04, STE): built and published from the notebook; the user
   checked it ("worked beautifully").** User requests: (2) a gene search under a click-pinned ligand that shows any gene on its volcanoes
   as if significant; (3) a download icon at the top right of each volcano. User choices: the hit look (red
@@ -25,7 +106,8 @@ _Durable, aggregate memory of this repo — read at session start. Aggregate onl
   page changes only after a build with `IFACE_OVERWRITE: true` + publish. A redo under the SAME contrast: the
   newest insert of each (contrast, gene, pg) row wins, so the volcano, hits, panel and report update; the
   data-keyed volcano + gpos files render again; `px_ms_score_glues` follows the newest insert per target.
-  Limits: (1) a redo under a NEW contrast is skipped until `PX_DATES` dates it, and the old one stays; (2) a
+  Limits: (1) a redo under a NEW contrast is skipped until `PX_DATES` dates it (since 2026-11-19, with
+  `PX_DATES_FROM_CDD`, also when CDD dates its (batch, plate) pair), and the old one stays; (2) a
   redone glues (validation) experiment keeps the old FBX-export MS score of its hits (the formula runs on the
   main table only); (3) the per-row rule keeps old rows whose (gene, pg) the new run lacks (did not occur in
   the 336 past re-uploads: every row had its pair); (4) the plate date stays the `PX_DATES` date. Offered to
@@ -33,7 +115,7 @@ _Durable, aggregate memory of this repo — read at session start. Aggregate onl
 - **Tabs "Explorer" | "Compound" (2026-11-12, STE): step 1 (tested targets) published by the user and checked
   ("works great"); step 2 (significant pairs, filter area, pages) checked by the user ("works fantastically");
   step 3 (Plates boxes primary / validation, devalidated box, structure popup) and the Targets 🔥 toggle built
-  and tested, NOT yet published.**
+  and tested; the user committed them (`1d1d27a`, "added hot target list"); the publish state is not known.**
   Both stay in one page under `/dev/Px_interface/` (a separate `/dev/Px_compound/` needs a new nginx location,
   S3 prefix, boot pull and publish target, and each tab click would parse the 108 MB `_data.js` again).
   - User decisions: rows = the tested targets of the validation reports, one per (Molecule-Batch ID, gene);
@@ -198,7 +280,8 @@ _Durable, aggregate memory of this repo — read at session start. Aggregate onl
 - **RDS as the Px source (2026-10-21, STE): built, verified against the last build, and published (last
   publish 2026-10-26).** User
   decisions: `px-seracbio-prod` is the database (`seracbio-prod` is deleted); the plate dates come from
-  `data/PX_dates.csv` until RDS has a datestamp; first reproduce the last build (only its experiments); on a
+  `data/PX_dates.csv` until RDS has a datestamp (2026-11-19: CDD dates the experiments and the new plates that
+  it lacks, `PX_DATES_FROM_CDD`); first reproduce the last build (only its experiments); on a
   conflict RDS wins. Code: config `PX_SOURCE` (`rds` | `dropbox`; the user set `rds` on 2026-10-22), `RDS_*`, `PX_DATES`,
   `PX_ARCHIVE_DIR`; `DATA.load_new_df` dispatches to `load_rds_fbx` / `load_dropbox_fbx`; `combine_datasets`
   takes the plate dates from `PX_DATES` in rds mode; `px.build_px_archive` (one time) writes `PX_DATES` +
@@ -1050,6 +1133,9 @@ and a *merged* cluster means either a <55px (tight, good) gap or an overlap (loo
   the build cell `dad5785b`; import cell `056e1d60` imports `aws_publish_targets, publish_interface`). The
   CLAUDE.md rule "only the CLI makes this push" now names both paths. Notebook risk: a stale kernel can publish
   a page from data that older code built, so run the data and output cells again after a data-code change.
+- Explorer PNG exports (2026-11-25, user requests): the Display-row icon saves the plot as shown (with the gene
+  legend and the size key); the modebar camera saves the plot only. Both use config `PNG_DPI` (default 300; the
+  user asked for more than 200 dpi) and write it into the PNG `pHYs` chunk.
 
 ## Log
 - 2026-06-23 — repo created: copied `functions.py`/`config.yaml`/`CLAUDE.md` + the notebook from
@@ -2202,3 +2288,28 @@ and a *merged* cluster means either a <55px (tight, good) gap or an overlap (loo
   ARNTL, ASNA1; 313 have an MS score > 0, 18 > 50); `OT_CACHE` (y now) = 10,553 (789 at y = 0). User decision:
   `px_ms_score_glues` > `opentarget`; built the same day (`ASSOC_SOURCE`). Scripts: scratchpad `assoc_chain.py`,
   `assoc_code_check.py`.
+- 2026-11-19 — **CDD dates for the undated database experiments (STE; the port of the MS_ML change of the same
+  day, user request).** See "Where we are now". Changed: `fn.cdd_px_sources`, `fn.cdd_pair_value`, `fn.fbx_dates`
+  (new; the same code as MS_ML), `DATA.load_rds_fbx` (scope + `CDD_DATES`), `OUTPUT.combine_datasets` (rds plate
+  dates), `DATA.__init__` (`CDD_DATES = {}`), config `PX_DATES_FROM_CDD` / `CDD_PX_PROTOCOL`, README ("CDD
+  dates"). `CDD_VAULT` / `CDD_TOKEN_FILE` are read with defaults (7108, `~/.cdd_token`). Checks: 158 tests OK;
+  on real data 823 experiments dated, 20 new plates. No notebook change: the notebook calls the same methods.
+- 2026-11-19 — **Publication dates of the Px plates (user question; read-only, counts only).** Searched RDS,
+  Dropbox and CDD; only Dropbox has them (see "Where we are now"). The CDD `Date` is a batch date, not the
+  screen day: corrected the docstrings (`fn.cdd_px_sources`, `fn.fbx_dates`, `load_rds_fbx`), the config
+  comment, the README and the test text. No code change.
+- 2026-11-25 — **Explorer plot PNG button (STE; user request).** See "Where we are now". Changed: `_INTERFACE_INJECT`
+  (CSS `.disp-dl`, the `#plot-dl` button, JS `plotPng` / `drawKey` / `trimWhite`), README ("Save the plot"),
+  docs/INTERFACE.md ("PNG button"), test `test_plot_png_button`. No change to the build or the data.
+- 2026-11-25 — **Modebar dock (STE; user request).** See "Where we are now". Changed: `_INTERFACE_INJECT`
+  (JS `positionModebar`, called by `positionSizeLegend`; CSS for the upward modebar tips), README, docs/INTERFACE.md
+  ("Modebar dock"), test `test_modebar_docked_above_size_key`. No change to the build or the data.
+- 2026-11-25 — **Modebar camera saves the plot only, at 300 dpi (STE; user request).** See "Where we are now".
+  Changed: `_INTERFACE_INJECT` (JS `modeBarButtons` with `plotOnly`, `savePngHook`, `plotPng(only)`, `tagDpi`;
+  CSS `.modebar-btn.busy`), `plot_3d_interface(png_dpi=300)` -> `__PNG_DPI__`, `build_interface` reads config
+  `PNG_DPI`, config `PNG_DPI: 300`, README, docs/INTERFACE.md ("Modebar camera", `PNG_DPI`), test
+  `test_modebar_camera_saves_plot_only`. No change to the data.
+- 2026-11-25 — **Pin search: paste a list (STE; user request).** See "Where we are now". Changed:
+  `_INTERFACE_INJECT` (the `#gene-search` placeholder and tip; a `paste` listener after `wireSearch`), README
+  ("Pin a list of genes"), docs/INTERFACE.md ("Pin search: paste a list"), test `test_pin_search_pastes_a_list`.
+  No change to the build or the data.

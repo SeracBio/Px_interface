@@ -377,6 +377,7 @@ class DATA():
         self.VAL_MSSCORE = None
         self.VAL_ASSOC = None
         self.OT_ASSOC = None
+        self.CDD_DATES = {}   # rds mode: {uniquecontrast: 'YYYY-MM-DD'} that CDD dated (load_rds_fbx)
 
     def load_chemical_lib_df(self, params):
         """
@@ -580,11 +581,15 @@ class DATA():
          table, the glues copy wins: a validation export counts as the newer one, as in the tranche folders.
         -Keep the FBX experiments that PX_DATES dates (the database has no date yet), then add the PX_ARCHIVE_DIR
          rows: the Dropbox rows of the experiments that the database lacks. On a contrast in both, the database wins.
+        -With PX_DATES_FROM_CDD (absent = false), also keep a database experiment that PX_DATES does not date, when
+         the CDD Date readout of protocol CDD_PX_PROTOCOL dates its (batch, plate) pair (fn.fbx_dates; a batch
+         date). CDD_DATES keeps {uniquecontrast: 'YYYY-MM-DD'} of these; combine_datasets dates their new plates with it.
         -FBX_MSSCORE = fn.ms_score_rows on the main measure table (the formula of the platform's MSSCORE exports)
          + the archived MSSCORE rows of the other experiments. The formula does not score a glues contrast; it keeps
          the score of an older FBX export (if any), as in the last build.
         -VAL_MSSCORE / VAL_ASSOC = px_ms_score_glues: the validation MS and association scores, one per target (newest insert).
-        param class params: PARAMS instance (RDS_HOST, RDS_DATABASE, RDS_CRED_FILE, RDS_CA_BUNDLE, PX_DATES, PX_ARCHIVE_DIR)
+        param class params: PARAMS instance (RDS_HOST, RDS_DATABASE, RDS_CRED_FILE, RDS_CA_BUNDLE, PX_DATES, PX_ARCHIVE_DIR,
+                            PX_DATES_FROM_CDD, CDD_PX_PROTOCOL, CDD_VAULT, CDD_TOKEN_FILE)
         return None:
         """
         read = functools.partial(fn.rds_table, host=params.RDS_HOST, database=params.RDS_DATABASE,
@@ -592,6 +597,18 @@ class DATA():
         dates = pd.read_csv(params.PX_DATES, dtype=str)
         scope = set(dates.loc[dates['source'] == 'FBX', 'uniquecontrast'])
         arc = {k: pd.read_parquet(os.path.join(params.PX_ARCHIVE_DIR, f'fbx_{k}.parquet')) for k in ('measure', 'report', 'msscore')}
+
+        # an experiment that PX_DATES does not date: the CDD batch date of its (batch, plate) pair
+        self.CDD_DATES = {}
+        if getattr(params, 'PX_DATES_FROM_CDD', False):
+            report = _ensure_plate(pd.concat([read(t) for t in ('px_fbx_report', 'px_fbx_glues_report')] + [arc['report']],
+                                             ignore_index=True))
+            cdd = fn.cdd_px_sources(params.CDD_PX_PROTOCOL, vault=getattr(params, 'CDD_VAULT', 7108),
+                                    token_file=getattr(params, 'CDD_TOKEN_FILE', '~/.cdd_token'))
+            dated = fn.fbx_dates(params.PX_DATES, verbose=False)
+            self.CDD_DATES = {uc: d for uc, d in fn.fbx_dates(params.PX_DATES, report, cdd).items() if uc not in dated}
+            scope |= set(self.CDD_DATES)
+
         frames = {}
         for kind, key, main, val in (('measure', ['uniquecontrast', 'genes', 'pg'], 'px_fbx_measure', 'px_fbx_glues'),
                                      ('report', ['uniquecontrast'], 'px_fbx_report', 'px_fbx_glues_report')):
@@ -735,6 +752,10 @@ class OUTPUT():
         if getattr(params, 'PX_SOURCE', 'dropbox') == 'rds':   # the plate dates of the last Dropbox build
             _dates = pd.read_csv(params.PX_DATES, dtype=str).dropna(subset=['plate', 'date'])
             self.plate2date = _dates.drop_duplicates('plate').set_index('plate')['date'].to_dict()
+            # a plate that PX_DATES does not date: the earliest CDD day of its CDD-dated experiments (PX_DATES_FROM_CDD)
+            _cdd = data.FBX_REPORT.assign(date=data.FBX_REPORT['uniquecontrast'].map(data.CDD_DATES)).dropna(subset=['date'])
+            self.plate2date.update({p: d for p, d in _cdd.groupby(_cdd['plate'].astype(str))['date'].min().items()
+                                    if p not in self.plate2date})
         else:   # tranche-derived: the three df_raw exports, then each FBX folder date
             _DFRAW_DATE_SRC = [
                 ('2026-04-29', params.CLEAN_PROTEOMICS_PATH, 'MSData - Proteomics activities: MSPlate'),
@@ -1119,7 +1140,7 @@ class OUTPUT():
         Render the per-gene 3D interface HTML (+ external volcanoes / thumbnails) from the four
         render inputs on self. Dots = one per gene: x=R2 (SAR), y=association (OpenTargets), z=ms_score.
         param class data: DATA instance (control_compounds, contaminants, gene_research)
-        param class params: PARAMS instance (ACTIVE_C, SRB_PNG_DIR, IFACE_DIR, IFACE_OVERWRITE, HOT_TARGETS)
+        param class params: PARAMS instance (ACTIVE_C, SRB_PNG_DIR, IFACE_DIR, IFACE_OVERWRITE, HOT_TARGETS, PNG_DPI)
         param str output_dir: base dir (CLI --output_dir) for interfaces/ (HTML) + volcanoes_px/
         return None:
         """
@@ -1214,6 +1235,7 @@ class OUTPUT():
             compound_table_page_size=getattr(params, 'COMPOUND_TABLE_PAGE_SIZE', 100),   # Compound tab rows per page
             hot_targets=(pd.read_csv(params.HOT_TARGETS)['genes'].tolist()
                          if getattr(params, 'HOT_TARGETS', None) else None),   # Compound tab Targets toggle (config HOT_TARGETS)
+            png_dpi=getattr(params, 'PNG_DPI', 300),   # Explorer PNG exports: pixels per inch (config PNG_DPI)
             html_path=os.path.join(output_dir, 'interfaces', 'Serac_Px_interface.html'), # 20260612_3d_interface_PX_R2_assoc_ms.html
         )
 

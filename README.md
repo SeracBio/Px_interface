@@ -107,7 +107,8 @@ over the VPN) instead of the Dropbox tranche folders. `PX_SOURCE` in the config 
   significant, down-regulated rows of the main table: the formula of the platform's MSSCORE exports. A
   glues contrast gets no formula score; it keeps the score of an older FBX export from the archive, as in
   the last build. The validation MS score (one per target) comes from `px_ms_score_glues`. The plate dates
-  come from `PX_DATES`. A build in this mode reads nothing from Dropbox.
+  come from `PX_DATES`, and from CDD for a new plate (see `PX_DATES_FROM_CDD` below). A build in this mode
+  reads nothing from Dropbox.
 
 **The association of a gene dot** (y; config `ASSOC_SOURCE: opentarget`, 2026-10-26) is the
 `px_ms_score_glues` value for a validation target, else the value in the RDS `opentarget` table, else 0. The
@@ -127,10 +128,24 @@ Dropbox one time and writes two things:
 
 - `PX_DATES` (`data/PX_dates.csv`): one row per experiment of the last Dropbox build, with `uniquecontrast`,
   `molecule_batch_id`, `plate`, `date` and `source`. The RDS mode keeps the FBX experiments in this file. A
-  new database experiment shows only when it has a date (a row here, or later a datestamp in the database).
+  new database experiment shows only when it has a date (a row here, the CDD date below, or later a
+  datestamp in the database).
 - `PX_ARCHIVE_DIR` (`data/px_archive/`): the FBX rows (measure, report, MS score) of the experiments that
   the database lacks, and the exported MS score rows of the experiments that only the glues tables hold.
   If a contrast is in both, the database wins.
+
+**CDD dates (`PX_DATES_FROM_CDD: true`, 2026-11-19; absent = false).** `PX_DATES` knows only the experiments
+of the last Dropbox build, so the build skipped every newer database experiment (1,194 on 2026-11-19). With
+the key on, a database experiment that `PX_DATES` does not date takes the `Date` readout of its (batch, plate)
+pair in the CDD protocol `CDD_PX_PROTOCOL` (121861, `MSData - Proteomics activities`; GET only, with
+`CDD_VAULT` and `CDD_TOKEN_FILE`). The match is the exact pair, then the `PwNN` plate inside the name
+(`fn.fbx_dates`, `fn.cdd_pair_value`, `fn.cdd_px_sources`; the same helpers as MS_ML). A new plate of these
+experiments takes their CDD day; a plate that `PX_DATES` dates keeps that date, and `PLATE_DATE_OVERRIDES`
+still wins. On 2026-11-19 this added 823 experiments on 20 new plates (2026-08-18: 18, 2026-10-07: 2). A
+`PX_DATES` day is the Dropbox export day of the plate. The CDD `Date` is a batch date (one value for a group
+of plates, so neither the screen day nor the export day), but the database inserted these plates after the
+2026-08-14 plates and before the 2026-10-06 plates, so 2026-08-18 sorts them in the right place. The page
+shows the new experiments after a build with `IFACE_OVERWRITE: true`.
 
 The steps are in `vignettes/RDS_extraction.ipynb`. To publish, use the CLI (see "Publish the interface").
 To read any query result, use `fn.rds_query(sql, ...)`: the same read-only session and exact parse as
@@ -467,6 +482,12 @@ show, e.g. `…/Px_interface/#Plate=validation20261006&Other=false`. `Other=true
 again. The key acts in the V colour mode (the default). The **Link** button writes `other=false` while
 the "other" genes are hidden.
 
+**Pin a list of genes** (2026-11-25). Paste a list of names into the box "search or paste a list to pin…",
+for example `BRAF, EGFR`. Commas, semicolons, spaces or new lines can separate the names. The page pins every
+gene or compound of the list that it holds, with the same rule as Enter: the exact name, in any case. A note
+under the box gives the count and the names that it did not find, for example "3 of 4 pinned · not found: XYZ".
+A pin shows even when the filters hide the gene. One name with no separator works as before (suggestions).
+
 **Find a gene in the volcanoes** (2026-11-04). Click a ligand image in the compound panel to pin its
 volcanoes. A search box then shows under the ligand row:
 
@@ -483,6 +504,17 @@ gene shows "not measured: …". The build writes one small position file per vol
 **Save a volcano.** The icon at the top right of each volcano saves a PNG of it as shown: a title (gene,
 compound, plate, condition), the ring and the pinned genes. On the Dropbox copy (`file://`), the browser
 does not let the page make the PNG, so the icon opens the volcano image instead.
+
+**Save the plot** (2026-11-25). The icon at the end of the Display row (after the Labels eye) saves the
+Explorer plot as a PNG image. The image shows the plot as you see it, in 2D or 3D: the dots, the gene labels,
+the gene legend and the size key. It has 300 dpi at the screen size (config `PNG_DPI`) and a white background,
+and the page removes the empty margin. The browser asks for the file name first. Then the page makes the image,
+in about 3 to 4 s on the full data. The file name is `Px_explorer_2D_<YYYYMMDD>_<HHMM>.png` (or `3D`). A browser
+without a save dialog (Firefox, Safari) downloads the file. The icon also works on the Dropbox copy (`file://`).
+The Plotly buttons (camera, zoom, pan, rotation, home) show just above the size key when the mouse is on the
+plot. Their tips open upward. The camera button saves **the plot only** (the axes, the dots and the gene
+labels, with no gene legend and no size key), also at 300 dpi: `Px_explorer_2D_plot_<YYYYMMDD>_<HHMM>.png`.
+In 3D, the image cuts the cube where the screen view cuts it. Zoom out before you save to get the full cube.
 
 **Tabs: Explorer and Compound** (2026-11-12). The bar at the
 top of the page has two tabs. A click changes the view immediately; each tab keeps its state. Explorer is the plot

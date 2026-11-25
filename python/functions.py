@@ -1160,6 +1160,12 @@ _INTERFACE_INJECT = '''
   #filter-panel .disp-eye.off { color: #b04a4a; }
   #filter-panel .disp-eye.off .eye-open { display: none; }
   #filter-panel .disp-eye.off .eye-shut { display: inline; }
+  /* PNG button: saves the plot as shown (the icon of the volcano download) */
+  #filter-panel .disp-dl { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px;
+                           padding: 0; cursor: pointer; color: #1D3557; background: #fff;
+                           border: 1px solid #cdd6e0; border-radius: 3px; }
+  #filter-panel .disp-dl:hover { background: #eef2f7; }
+  #filter-panel .disp-dl.busy { opacity: .4; cursor: wait; }
   /* Plates nested by date: collapsible sub-block per date inside the Plates group. */
   #filter-panel .pf-date + .pf-date { margin-top: 4px; }
   #filter-panel .pf-date-head { cursor: pointer; font-weight: 600; color: #1D3557;
@@ -1268,6 +1274,11 @@ _INTERFACE_INJECT = '''
   #size-legend .szl-item { display: flex; flex-direction: column; align-items: center; gap: 2px; }
   #size-legend .szl-dot { border-radius: 50%; background: #cfd8dc; border: 1.5px solid #607d8b; }
   #size-legend .szl-n { font-size: 9px; color: #666; line-height: 1; }
+  /* the modebar sits above the size key (positionModebar): its button tips open upward, else the key hides them */
+  .js-plotly-plot .plotly .modebar [data-title]:before, .js-plotly-plot .plotly .modebar [data-title]:after { top: auto; bottom: 110%; }
+  .js-plotly-plot .plotly .modebar [data-title]:before { margin-top: 0; margin-bottom: -12px;
+                                                         border-bottom-color: transparent; border-top-color: #69738a; }
+  .js-plotly-plot .plotly .modebar-btn.busy { opacity: .4; cursor: wait; }
   /* Per-gene degradation-research box (bottom-right). */
   #research-box { position: fixed; right: 12px; bottom: 12px; z-index: 9998;
                   background: white; border: 1px solid #bbb; border-radius: 6px;
@@ -1365,7 +1376,8 @@ _INTERFACE_INJECT = '''
   <div class="fp-section fp-collap" id="sec-search"><span class="fp-caret">&#9662;</span>PIN/HIDE</div>
   <div class="fp-group" id="search-group">
     <div id="gene-search-wrap">
-      <input type="text" id="gene-search" placeholder="search to pin…" autocomplete="off" spellcheck="false">
+      <input type="text" id="gene-search" placeholder="search or paste a list to pin…" autocomplete="off" spellcheck="false"
+             title="Type a gene or a compound to pin it, or paste a list of names (commas, spaces or new lines between them) to pin every name that matches">
       <button id="select-btn" class="mode-btn" title="Pin mode — when on (orange), click a target dot or a compound row to pin it">Pin</button>
       <div id="gene-ac"></div>
     </div>
@@ -1395,6 +1407,8 @@ _INTERFACE_INJECT = '''
         <svg class="eye-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg>
         <svg class="eye-shut" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
       </span>
+      <span class="disp-sep">|</span>
+      <button type="button" class="disp-dl" id="plot-dl" title="Save the plot as a PNG image: the view as shown, with the gene legend and the size key"><svg viewBox="0 0 16 16" width="12" height="12"><path d="M8 2v8M4.5 6.5 8 10l3.5-3.5M3 13.5h10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
     </div>
   </div>
   <div class="fp-section fp-sec2" id="sec-compound">Compound filters</div>
@@ -1718,7 +1732,7 @@ _INTERFACE_INJECT = '''
     // Park the size key just above the native gene legend; re-placed on resize +
     // plotly_afterplot (the legend moves on 2D/3D toggle, relayout, V/D swap).
     function positionSizeLegend() {
-      if (!sizeEl || sizeEl.style.display === "none") return;
+      if (!sizeEl || sizeEl.style.display === "none") return positionModebar();
       var lg = gd.querySelector(".legend");
       if (lg) {
         var r = lg.getBoundingClientRect();
@@ -1731,6 +1745,17 @@ _INTERFACE_INJECT = '''
       } else {   // legend not drawn yet — fall back to fixed top-right
         sizeEl.style.top = (TABH + 64) + "px"; sizeEl.style.right = "18px"; sizeEl.style.left = "auto";
       }
+      positionModebar();
+    }
+    // The Plotly modebar (the action buttons) sits just above the size key (else the gene legend), left-aligned with it.
+    function positionModebar() {
+      var mb = gd.querySelector(".modebar"), ref = sizeEl && sizeEl.style.display !== "none" ? sizeEl : gd.querySelector(".legend");
+      if (!mb || !mb.parentNode || !ref) return;
+      var r = ref.getBoundingClientRect(), b = mb.parentNode.getBoundingClientRect();
+      if (!r.width) return;
+      mb.style.left = (Math.max(8, Math.min(r.left, window.innerWidth - mb.offsetWidth - 12)) - b.left) + "px";
+      mb.style.right = "auto";
+      mb.style.top = Math.max(2, r.top - b.top - mb.offsetHeight - 6) + "px";
     }
     positionSizeLegend();
     window.addEventListener("resize", positionSizeLegend);
@@ -1738,6 +1763,13 @@ _INTERFACE_INJECT = '''
     // declared before the display IIFE (which assigns it) so a later var-initializer can't clobber it
     var setMode2DHook = function(two) {};         // set in the display block; switches 2D/3D view
     var setColorModeHook = function(m) {};        // set in the colour block; switches V/D gene colouring
+    var savePngHook = function(only, el) {};      // set in the PNG block; saves the plot as a PNG
+    var PNG_DPI = window.__PNG_DPI__ || 300;      // the PNG exports: pixels per inch, at the on-screen size
+    // the modebar camera saves the plot only; set before the first relayout, which builds the modebar again
+    if (window.Plotly) gd._context.modeBarButtons = [
+      [{name: "plotOnly", title: "Save the plot only as a PNG (" + PNG_DPI + " dpi)", icon: Plotly.Icons.camera,
+        click: function (g, e) { savePngHook(true, e.currentTarget); }}],
+      ["zoom3d", "pan3d", "orbitRotation", "tableRotation"], ["resetCameraDefault3d", "resetCameraLastSave3d"]];
     // --- Display: 2D / 3D toggle. 2D = orthographic camera down the SAR (x) axis so only
     // association (y) × MS (z) show; x-axis hidden, rotation locked. Same Scatter3d traces,
     // so every filter / slider / pin / hover interaction is untouched. SAR slider still filters.
@@ -1859,6 +1891,108 @@ _INTERFACE_INJECT = '''
       });
       tg.classList.toggle("off", hideOtherLabels);   // icon follows labels_default_on; the first applyRanges draws the labels
       setLabelsHook = function(on) { hideOtherLabels = !on; apply(); };
+    })();
+
+    // --- PNG exports at PNG_DPI, cut to the non-white part: the PNG button (the plot as shown, with the gene legend
+    // and the size key) and the modebar camera (the plot only).
+    (function () {
+      var btn = document.getElementById("plot-dl");
+      if (typeof Plotly === "undefined") return;
+      function drawKey(c, el, x, y) {   // the box, dots and texts of the HTML size key, with the top left at (x, y)
+        var s = getComputedStyle(el), b = el.getBoundingClientRect(), dx = x - b.left, dy = y - b.top;
+        c.fillStyle = s.backgroundColor; c.strokeStyle = s.borderTopColor; c.lineWidth = parseFloat(s.borderTopWidth) || 1;
+        c.beginPath(); c.roundRect(b.left + dx, b.top + dy, b.width, b.height, parseFloat(s.borderTopLeftRadius) || 0);
+        c.fill(); c.stroke();
+        el.querySelectorAll(".szl-dot").forEach(function (d) {
+          var r = d.getBoundingClientRect(), t = getComputedStyle(d), w = parseFloat(t.borderTopWidth) || 0;
+          c.fillStyle = t.backgroundColor; c.strokeStyle = t.borderTopColor; c.lineWidth = w;
+          c.beginPath(); c.arc(r.left + dx + r.width / 2, r.top + dy + r.height / 2, (r.width - w) / 2, 0, 2 * Math.PI);
+          c.fill(); if (w) c.stroke();
+        });
+        el.querySelectorAll(".szl-title, .szl-n").forEach(function (n) {
+          var rg = document.createRange(), t = getComputedStyle(n);
+          rg.selectNodeContents(n);
+          var r = rg.getBoundingClientRect();
+          c.fillStyle = t.color; c.font = t.fontWeight + " " + t.fontSize + " " + t.fontFamily;
+          c.textAlign = "left"; c.textBaseline = "middle";
+          c.fillText(n.textContent, r.left + dx, r.top + dy + r.height / 2);
+        });
+      }
+      function trimWhite(cv, pad) {   // the canvas cut to its non-white part, with pad px around it
+        var w = cv.width, h = cv.height, px = cv.getContext("2d").getImageData(0, 0, w, h).data, x0 = w, y0 = h, x1 = -1, y1 = -1;
+        for (var y = 0; y < h; y++) for (var x = 0; x < w; x++) {
+          var i = (y * w + x) * 4;
+          if (px[i] < 245 || px[i + 1] < 245 || px[i + 2] < 245) {
+            if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+          }
+        }
+        if (x1 < 0) return cv;
+        x0 = Math.max(0, x0 - pad); y0 = Math.max(0, y0 - pad); x1 = Math.min(w - 1, x1 + pad); y1 = Math.min(h - 1, y1 + pad);
+        var out = document.createElement("canvas");
+        out.width = x1 - x0 + 1; out.height = y1 - y0 + 1;
+        out.getContext("2d").drawImage(cv, x0, y0, out.width, out.height, 0, 0, out.width, out.height);
+        return out;
+      }
+      function tagDpi(blob) {   // the PNG blob with a pHYs chunk (PNG_DPI pixels per inch) after its IHDR chunk
+        var ch = new Uint8Array(21), v = new DataView(ch.buffer), ppm = Math.round(PNG_DPI / 0.0254), c = -1;
+        v.setUint32(0, 9); ch.set([112, 72, 89, 115], 4); v.setUint32(8, ppm); v.setUint32(12, ppm); ch[16] = 1;
+        for (var i = 4; i < 17; i++) { c ^= ch[i]; for (var j = 0; j < 8; j++) c = (c >>> 1) ^ (0xEDB88320 & -(c & 1)); }
+        v.setUint32(17, (c ^ -1) >>> 0);
+        return new Blob([blob.slice(0, 33), ch, blob.slice(33)], {type: "image/png"});
+      }
+      function plotPng(only) {   // a promise of the PNG blob; only: the plot without the gene legend and the size key
+        var fl = gd._fullLayout, s = fl._size, W = fl.width, H = fl.height, k = PNG_DPI / 96, g = gd.getBoundingClientRect(),
+            lay = JSON.parse(JSON.stringify(gd.layout)), lg = gd.querySelector(".legend"), lr = lg && lg.getBoundingClientRect(),
+            key = !only && sizeEl && sizeEl.style.display !== "none" && sizeEl.offsetWidth ? sizeEl : null, kx = 0, ky = 0;
+        if (only) Object.assign(lay, {showlegend: false, margin: {l: s.l, r: s.r, t: s.t, b: s.b, autoexpand: false}});
+        if (key) {   // the key sits above the gene legend, as on screen, but not moved back into the window
+          var kr = key.getBoundingClientRect(), dock = lr && lr.width;
+          kx = (dock ? lr.left : kr.left) - g.left;
+          ky = dock ? Math.max(4, lr.top - g.top - kr.height - 8) : kr.top - g.top;
+        }
+        return Plotly.toImage({data: gd.data.map(function (t) { return Object.assign({}, t); }),
+                               layout: lay, config: {plotGlPixelRatio: k}},
+                              {format: "png", width: W, height: H, scale: k})
+          .then(function (url) {
+            return new Promise(function (ok, no) { var im = new Image(); im.onload = function () { ok(im); }; im.onerror = no; im.src = url; });
+          })
+          .then(function (im) {
+            var cv = document.createElement("canvas"), c = cv.getContext("2d");
+            cv.width = W * k; cv.height = H * k;
+            c.scale(k, k);
+            c.fillStyle = "#fff"; c.fillRect(0, 0, W, H);
+            c.drawImage(im, 0, 0, W, H);
+            if (key) drawKey(c, key, kx, ky);
+            cv = trimWhite(cv, 16 * k);
+            return new Promise(function (ok) { cv.toBlob(ok, "image/png"); });
+          })
+          .then(tagDpi);
+      }
+      savePngHook = function (only, el) {
+        if (el.classList.contains("busy")) return;
+        var d = new Date(), p = function (n) { return (n < 10 ? "0" : "") + n; },
+            name = "Px_explorer_" + (document.querySelector("#disp-toggle .seg2d.active") ? "2D" : "3D") + (only ? "_plot" : "") + "_"
+                 + d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + "_" + p(d.getHours()) + p(d.getMinutes()) + ".png",
+            types = [{description: "PNG image", accept: {"image/png": [".png"]}}];
+        // the save dialog opens at the click (the browser allows it only then); the image follows
+        var pick = window.showSaveFilePicker
+          ? window.showSaveFilePicker({suggestedName: name, types: types})
+              .catch(function (e) { return e && e.name === "AbortError" ? null : undefined; })
+          : Promise.resolve(undefined);
+        pick.then(function (h) {
+          if (h === null) return;   // the user closed the dialog
+          el.classList.add("busy");
+          return plotPng(only).then(function (b) {
+            return h ? h.createWritable().then(function (w) { return w.write(b).then(function () { return w.close(); }); })
+                     : saveBlob(b, name, types);
+          });
+        }).catch(function (e) { console.error("plot PNG:", e); })
+          .then(function () { el.classList.remove("busy"); });
+      };
+      if (btn) {
+        btn.title += " (" + PNG_DPI + " dpi)";
+        btn.addEventListener("click", function () { savePngHook(false, btn); });
+      }
     })();
 
     var pinned = false;
@@ -3823,6 +3957,26 @@ _INTERFACE_INJECT = '''
       }
       wireSearch(searchEl, acEl, pinChoice);
       if (hideEl && hideAcEl) wireSearch(hideEl, hideAcEl, hideChoice);
+      // a pasted list pins every gene or compound that it names (exact name, any case), with one redraw
+      searchEl.addEventListener("paste", function (e) {
+        var t = e.clipboardData.getData("text").trim(), hit = {}, miss = [];
+        if (!/[^\\w.\\-]/.test(t)) return;   // one name: the autocomplete, as before
+        e.preventDefault();
+        t.split(/[^\\w.\\-]+/).filter(Boolean).forEach(function (q) {
+          var ch = exactMatch(q);
+          if (ch) hit[ch.t + ":" + ch.v] = ch; else if (miss.indexOf(q) === -1) miss.push(q);
+        });
+        var chs = Object.keys(hit).map(function (k) { return hit[k]; });
+        chs.forEach(function (ch) {
+          var a = ch.t === "cmp" ? pinnedCompounds : pinnedGenes;
+          if (a.indexOf(ch.v) === -1) a.push(ch.v);
+        });
+        if (chs.length) { redrawPins(); renderBox(); }
+        var d = document.createElement("div");
+        d.className = "ac-empty";
+        d.textContent = chs.length + " of " + (chs.length + miss.length) + " pinned" + (miss.length ? " · not found: " + miss.join(", ") : "");
+        acEl.replaceChildren(d); acEl.style.display = "block";
+      });
 
       boxEl.addEventListener("click", function(e) {
         if (e.target.id === "pin-clear") { pinnedGenes = []; pinnedCompounds = []; redrawPins(); renderBox(); }
@@ -4178,6 +4332,7 @@ def plot_3d_interface(
     compound_table_columns=('Primary', 'WT', 'KO', 'MLN', 'BIND', 'UBI'),   # Compound tab status columns, in order
     compound_table_page_size=100,   # Compound tab: rows per page
     hot_targets=None,   # Compound tab Targets toggle: the hot-target genes (any case); none in the page -> no toggle
+    png_dpi=300,   # Explorer PNG exports (modebar camera, PNG button): pixels per inch, at the on-screen size
     activity_defaults=None,
     control_genes=(),
     control_compounds=(),
@@ -5609,6 +5764,7 @@ def plot_3d_interface(
             'window.__COMPOUND_TABLE__ = ' + _jsp({'cols': [str(c) for c in compound_table_columns], 'rows': _ct_rows,
                                                    'page': int(compound_table_page_size)}) + ';\n'
             'window.__HOT_TARGETS__ = ' + _jsp(hot_set) + ';\n'
+            'window.__PNG_DPI__ = ' + _json.dumps(float(png_dpi)) + ';\n'   # PNG exports: pixels per inch
             'window.__THUMB_MODE__ = ' + _json.dumps('path' if _thumb_ext else 'b64') + ';\n'
             'window.__THUMB_DIR__ = ' + _json.dumps(_thumb_rel) + ';\n'
             'window.__GENE_RESEARCH__ = ' + _jsp(gene_research or {}) + ';\n'
@@ -7737,3 +7893,78 @@ def ms_score_rows(measure):
                      ['uniquecontrast', 'plate', 'genes', 'pg', 'logfc', 'pvalue']]
     return (ms.assign(ms_score=-np.log10(ms['pvalue']) * -ms['logfc'])
               .drop(columns=['logfc', 'pvalue']).reset_index(drop=True))
+
+
+def cdd_px_sources(protocol, vault=7108, token_file='~/.cdd_token'):
+    """
+    Read the ``Source`` and ``Date`` readouts of a CDD proteomics protocol (config ``CDD_PX_PROTOCOL``:
+    'MSData - Proteomics activities'), one row per protocol row, with the batch and the plate that the row
+    describes. GET requests only, through the ``~/CDD_Vault_API`` helpers (Px_interface.py puts them on
+    sys.path). The token stays in the session and is never printed. The same function as in MS_ML.
+
+    :param int protocol: CDD protocol id.
+    :param int vault: CDD vault id (config ``CDD_VAULT``).
+    :param str token_file: one-line CDD token file (config ``CDD_TOKEN_FILE``).
+    :return: df with ``molecule_batch_identifier``, ``plate``, ``source`` (upper-cased: SERAC / BMS / EVOTEC)
+             and ``date`` (a batch date that the upload file gives a group of plates, read from the text
+             ``dd.mm.yyyy``; NaT when it is missing).
+    """
+    from get_library import load_token, make_session
+    from get_protocol_data import protocol_rows, readout_names
+    s = make_session(load_token(token_file))
+    rid = {name: str(i) for i, name in readout_names(s, vault, protocol).items()}
+    cols = {'molecule_batch_identifier': 'Molecule-Batch ID', 'plate': 'MSPlate', 'source': 'Source', 'date': 'Date'}
+    out = pd.DataFrame([{k: ((r.get('readouts') or {}).get(rid[n]) or {}).get('value') for k, n in cols.items()}
+                        for r in protocol_rows(s, vault, protocol)], columns=list(cols))
+    return out.assign(source=out['source'].astype('string').str.strip().str.upper(),
+                      date=pd.to_datetime(out['date'], format='%d.%m.%Y', errors='coerce'))
+
+
+def cdd_pair_value(exp, cdd, col, agg, batch_col='MoleculeBatchID', plate_col='MSPlate'):
+    """
+    Give each experiment the CDD ``col`` value of its (batch, plate) pair, as ``agg`` of the CDD rows of
+    the pair (``'max'`` for the date). When the plate name differs from the CDD one, use the Pw plate that
+    the name holds (``DGN_A1_Pw150`` -> ``Pw150``, ``Pw144VMBIND`` -> ``Pw144``). An experiment with no pair
+    gets NaN. There is no batch-only fallback: a batch that Evotec screened can come back on a Serac plate
+    that CDD does not list yet, and the batch would then give it the wrong value. The same function as in MS_ML.
+
+    :param df exp: one row per experiment, with ``batch_col`` and ``plate_col``.
+    :param df cdd: :func:`cdd_px_sources` output.
+    :param str col: the CDD column to give: ``source`` or ``date``.
+    :param agg: how the CDD rows of one pair combine (a function or a pandas aggregation name).
+    :param str batch_col: batch id column (``SRB-XXXXXXX-NNN``).
+    :param str plate_col: plate name column.
+    :return: Series of values, on the index of ``exp``.
+    """
+    pair = cdd.groupby(['molecule_batch_identifier', 'plate'])[col].agg(agg)
+    find = lambda plates: pd.Series(list(zip(exp[batch_col], plates)), index=exp.index, dtype=object).map(pair)
+    return find(exp[plate_col]).fillna(find(exp[plate_col].astype(str).str.extract(r'(Pw\d+)', expand=False)))
+
+
+def fbx_dates(px_dates, report=None, cdd=None, verbose=True):
+    """
+    Date each FBX experiment of the Px database (``DATA.load_rds_fbx``). The database has no date, and
+    ``PX_DATES`` (``build_px_archive``, 2026-10-21) dates only the experiments of the last Dropbox build, by
+    their tranche day (the Dropbox export day). With ``cdd``, an experiment that ``PX_DATES`` does not date
+    takes the CDD ``Date`` of its (batch, plate) pair (:func:`cdd_pair_value`; the latest day when the pair
+    has several). The CDD ``Date`` is a batch date: the CDD upload files give one value to a group of plates,
+    so it is neither the screen day nor the export day (2026-05-19 covers the plates of the tranches
+    2026-06-16 to 2026-07-14). The same function as in MS_ML.
+
+    :param str px_dates: ``PX_DATES`` csv (``uniquecontrast``, ``date``, ``source``); its FBX rows with a date count.
+    :param df report: REPORT rows (``uniquecontrast``, ``srbnumber``, ``plate``) of the experiments to date.
+    :param df cdd: :func:`cdd_px_sources` frame (``molecule_batch_identifier``, ``plate``, ``date``);
+                   None = ``PX_DATES`` only.
+    :param bool verbose: print the counts.
+    :return: dict ``uniquecontrast`` -> ``'YYYY-MM-DD'``.
+    """
+    d = pd.read_csv(px_dates, dtype=str)
+    d = d[d['source'] == 'FBX'].dropna(subset=['date']).drop_duplicates('uniquecontrast')
+    uc2date = dict(zip(d['uniquecontrast'], d['date']))
+    if cdd is None:
+        return uc2date
+    rep = report[~report['uniquecontrast'].isin(uc2date)].drop_duplicates('uniquecontrast')
+    found = pd.to_datetime(cdd_pair_value(rep, cdd, 'date', 'max', batch_col='srbnumber', plate_col='plate')).dropna()
+    if verbose:
+        print(f'> FBX dates: {len(uc2date):,} experiments from PX_DATES + {len(found):,} from the CDD Date readout')
+    return uc2date | dict(zip(rep.loc[found.index, 'uniquecontrast'], found.dt.strftime('%Y-%m-%d')))

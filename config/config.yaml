@@ -23,7 +23,8 @@ DROPBOX_REMOTE: 'dropbox:'         # rclone remote (rclone listremotes); it need
 DROPBOX_LOCAL_ROOT: /mnt/c/Users/gtamo/Serac Biosciences Dropbox/   # removed from a path to get its remote path
 
 ## RDS
-# Px data source: 'rds' = the Px database + PX_ARCHIVE_DIR + PX_DATES (no Dropbox read); 'dropbox' = the
+# Px data source: 'rds' = the Px database + PX_ARCHIVE_DIR + PX_DATES (+ CDD dates, see PX_DATES_FROM_CDD;
+# no Dropbox read); 'dropbox' = the
 # FBX_DIR / VALIDATION_DIR tranches. px.build_px_archive (one time) writes PX_DATES and the archive.
 PX_SOURCE: rds                 # 'rds' | 'dropbox'
 RDS_HOST: px-seracbio-prod.cfyi0icu0fkt.eu-north-1.rds.amazonaws.com
@@ -32,6 +33,9 @@ RDS_CRED_FILE: ~/.px_db_password   # one line user:password (1Password)
 RDS_CA_BUNDLE: global-bundle.pem   # Amazon RDS CA bundle (repo root)
 PX_DATES: data/PX_dates.csv        # experiment -> compound batch, plate, date (the dates of the last Dropbox build)
 PX_ARCHIVE_DIR: data/px_archive    # the Dropbox FBX rows of the experiments that the database lacks (+ the MS score of the glues-only ones)
+PX_DATES_FROM_CDD: true            # rds: a database experiment that PX_DATES does not date takes the CDD 'Date' (batch date)
+                                   # of its (batch, plate) pair, and its new plate that day; absent / false = skip it
+CDD_PX_PROTOCOL: 121861            # CDD protocol 'MSData - Proteomics activities' (fn.cdd_px_sources, GET only)
 
 # Files
 PATENTS_RAW: /mnt/c/Users/gtamo/Serac Biosciences Dropbox/Serac_team/5_Literature and Patents/0_Companies/Pharma_SmallMolecule_Patents_MASTER.xlsx
@@ -115,6 +119,7 @@ VALIDATED_TARGET_FILE: # /home/gtamo/Px_interface/data/validated.txt            
 GENE_SIZE_BUCKETS: [6, 8, 10, 12, 15, 20]   # 3D dot px by #compounds the gene is significant in: 1,2,3,4,5,>5
 GENE_RING_PX: 2                              # thickness (px) of the dark ring around each gene dot (gl3d caps marker outlines, so the ring is drawn as a larger dot under the fill)
 Z_FIT_PAD: 0.05                              # MS (z) axis top = the highest gene that shows (pins too) + this part of the z span, set again at each filter change; null -> fit all genes
+PNG_DPI: 300                    # Explorer plot PNG exports (modebar camera, PNG button): pixels per inch, at the on-screen size
 VOLCANO_GENE_SEARCH: true                    # write every gene's position in every volcano (volcanoes_px/gpos/, ~250 MB, one file per volcano) for the gene search under a pinned ligand; false -> no search
 
 CONTAMINANTS: /home/gtamo/MS_ML/data/MS/20260611_contaminants.csv

@@ -930,6 +930,71 @@ class TestRender(unittest.TestCase):
         # the 2D labels-off leader-line declutter is emitted
         self.assertIn('declutterLabels', html)
 
+    def test_plot_png_button(self):
+        """Input: the rendered page. Expected: the DISPLAY row ends with the PNG button (the volcano download icon);
+        the client JS opens the save dialog at the click, renders the figure at PNG_DPI / 96 (the gl3d scene too),
+        draws the HTML size key on the image and cuts the white margin. Rationale: user request 2026-11-25, a PNG of
+        the Explorer plot."""
+        html = open(os.path.join(self.out_dir, 'interfaces', 'Serac_Px_interface.html')).read()
+        # the button in the Display row
+        self.assertIn('<button type="button" class="disp-dl" id="plot-dl"', html)
+        # the save dialog opens at the click, before the image
+        self.assertIn('window.showSaveFilePicker({suggestedName: name, types: types})', html)
+        # the figure renders at PNG_DPI / 96, the gl3d scene too
+        self.assertIn('k = PNG_DPI / 96', html)
+        self.assertIn('config: {plotGlPixelRatio: k}}', html)
+        # the size key goes on the image, and the white margin goes off
+        self.assertIn('if (key) drawKey(c, key, kx, ky);', html)
+        self.assertIn('cv = trimWhite(cv, 16 * k);', html)
+
+    def test_modebar_docked_above_size_key(self):
+        """Input: the rendered page. Expected: each dock of the size key also docks the Plotly modebar just above it
+        (else above the gene legend), kept inside the window, and the modebar tips open upward. Rationale: user
+        request 2026-11-25; the modebar sat at the right edge of the 1500 px figure, far from the legend."""
+        html = open(os.path.join(self.out_dir, 'interfaces', 'Serac_Px_interface.html')).read()
+        # every dock of the size key also docks the modebar
+        self.assertIn('if (!sizeEl || sizeEl.style.display === "none") return positionModebar();', html)
+        # the modebar goes just above the size key, inside the window
+        self.assertIn('mb.style.top = Math.max(2, r.top - b.top - mb.offsetHeight - 6) + "px";', html)
+        self.assertIn('Math.min(r.left, window.innerWidth - mb.offsetWidth - 12)', html)
+        # the tips open upward, so the size key does not hide them
+        self.assertIn('.modebar [data-title]:after { top: auto; bottom: 110%; }', html)
+
+    def test_modebar_camera_saves_plot_only(self):
+        """Input: the rendered page and its data file. Expected: the modebar camera is a custom button that saves the
+        plot only (no gene legend, the on-screen margins, no size key), and both PNG exports carry a pHYs chunk at
+        PNG_DPI (default 300). Rationale: user request 2026-11-25; Plotly's camera saved the whole figure at 96 dpi."""
+        d = os.path.join(self.out_dir, 'interfaces')
+        html = open(os.path.join(d, 'Serac_Px_interface.html')).read()
+        js = open(os.path.join(d, 'Serac_Px_interface_data.js')).read()
+        # the camera is the custom plot-only button
+        self.assertIn('[{name: "plotOnly", title: "Save the plot only as a PNG (" + PNG_DPI + " dpi)", icon: Plotly.Icons.camera,', html)
+        self.assertIn('click: function (g, e) { savePngHook(true, e.currentTarget); }}],', html)
+        # plot only: no gene legend, the on-screen margins, no size key
+        self.assertIn('if (only) Object.assign(lay, {showlegend: false, margin: {l: s.l, r: s.r, t: s.t, b: s.b, autoexpand: false}});', html)
+        self.assertIn('key = !only && sizeEl', html)
+        # the PNG carries its dpi in a pHYs chunk just after IHDR
+        self.assertIn('return new Blob([blob.slice(0, 33), ch, blob.slice(33)], {type: "image/png"});', html)
+        self.assertIn('.then(tagDpi);', html)
+        # the dpi comes from the build (config PNG_DPI, default 300)
+        self.assertIn('window.__PNG_DPI__ = 300.0;', js)
+
+    def test_pin_search_pastes_a_list(self):
+        """Input: the rendered page. Expected: a paste of more than one name into the pin search pins every gene or
+        compound that it names (the exact-name rule of Enter, any case) with one redraw, and a note gives the count
+        and the names not found; one name keeps the autocomplete. Rationale: user request 2026-11-25 ("BRAF, EGFR")."""
+        html = open(os.path.join(self.out_dir, 'interfaces', 'Serac_Px_interface.html')).read()
+        # the placeholder tells the user about the list
+        self.assertIn('placeholder="search or paste a list to pin…"', html)
+        # a paste with a separator is a list; one name keeps the autocomplete
+        self.assertIn('searchEl.addEventListener("paste", function (e) {', html)
+        self.assertIn('if (!/[^\\w.\\-]/.test(t)) return;', html)
+        # each name follows the Enter rule, and the pins redraw one time
+        self.assertIn('t.split(/[^\\w.\\-]+/).filter(Boolean).forEach(function (q) {', html)
+        self.assertIn('if (chs.length) { redrawPins(); renderBox(); }', html)
+        # the note gives the count and the names not found
+        self.assertIn('" pinned" + (miss.length ? " · not found: " + miss.join(", ") : "")', html)
+
     def test_controls_shown_by_default(self):
         """Config CONTROLS_ON (2026-10-26): absent or true -> the control tickbox starts ticked (the CONTROLS compounds
         show); false -> it starts unticked. Before, build_interface always passed control_default_on=False."""
@@ -2336,11 +2401,31 @@ class TestRdsSource(unittest.TestCase):
             params.PX_SOURCE, params.IFACE_DIR = 'rds', os.path.join(cls.tmp.name, 'iface_rds')
             params.ASSOC_SOURCE = 'opentarget'
             cls.rds = cls._build(params)
+            cls.cdd = cls._cdd_build(params)
         cls.params = params
 
     @classmethod
     def tearDownClass(cls):
         cls.tmp.cleanup()
+
+    @classmethod
+    def _cdd_build(cls, params):
+        """The RDS build with PX_DATES_FROM_CDD, up to combine_datasets. A fake CDD dates the new contrast (Pw99) and
+        lists another day for a contrast that PX_DATES dates. Returns (data, output, the cdd_px_sources mock)."""
+        import copy
+        from unittest import mock
+        p = copy.copy(params)
+        p.PX_DATES_FROM_CDD, p.CDD_PX_PROTOCOL = True, 1
+        r = cls.db['px_fbx_report'].drop_duplicates('uniquecontrast', keep='last').set_index('uniquecontrast')
+        cdd = pd.DataFrame([(r.loc[cls.extra, 'srbnumber'], 'Pw99', 'SERAC', pd.Timestamp('2026-11-02')),
+                            (r.loc[cls.changed, 'srbnumber'], r.loc[cls.changed, 'plate'], 'SERAC', pd.Timestamp('2020-01-01'))],
+                           columns=['molecule_batch_identifier', 'plate', 'source', 'date'])
+        data, out = px.DATA(), px.OUTPUT()
+        with mock.patch.object(px.fn, 'cdd_px_sources', return_value=cdd) as call:
+            for m in ('load_chemical_lib_df', 'load_old_df', 'load_new_df', 'get_contaminants_and_controls', 'get_gene_research'):
+                getattr(data, m)(p)
+            out.combine_datasets(data, p)
+        return data, out, call
 
     @staticmethod
     def _build(params):
@@ -2437,6 +2522,30 @@ class TestRdsSource(unittest.TestCase):
         self.assertNotIn(self.extra, set(data.FBX_REPORT['uniquecontrast']))
         self.assertNotIn(self.extra, set(data.FBX_MEASURE['uniquecontrast']))
 
+    def test_cdd_dates_undated_experiment(self):
+        """Input: PX_DATES_FROM_CDD true; a fake CDD that dates the new contrast (on the new plate Pw99) and lists
+        another day for a contrast that PX_DATES dates. Expected: the new contrast enters the report and the measure
+        table, with the formula MS score rows, and Pw99 takes the CDD day; the dated contrast and every plate of the
+        RDS build keep their PX_DATES date. Rationale: user decision 2026-11-19 (the port of the MS_ML change)."""
+        data, out, call = self.cdd
+        # one CDD read, of the configured protocol
+        call.assert_called_once()
+        self.assertEqual(call.call_args.args[0], 1)
+        # CDD dated only the new contrast
+        self.assertEqual(data.CDD_DATES, {self.extra: '2026-11-02'})
+        # it is in the report and in the measure table
+        self.assertIn(self.extra, set(data.FBX_REPORT['uniquecontrast']))
+        self.assertIn(self.extra, set(data.FBX_MEASURE['uniquecontrast']))
+        # its MS score rows are the formula rows of its significant, down-regulated measure rows
+        meas = data.FBX_MEASURE[data.FBX_MEASURE['uniquecontrast'] == self.extra]
+        self.assertEqual(int((data.FBX_MSSCORE['uniquecontrast'] == self.extra).sum()),
+                         int(((meas['significant'] == 1) & (meas['logfc'] < 0)).sum()))
+        # the new plate takes the CDD day, also on the combined report
+        self.assertEqual(out.plate2date['Pw99'], '2026-11-02')
+        self.assertTrue((out.report.loc[out.report['uniquecontrast'] == self.extra, 'date'] == pd.Timestamp('2026-11-02')).all())
+        # every plate of the RDS build keeps its date
+        self.assertEqual({p: out.plate2date.get(p) for p in self.rds[1].plate2date}, self.rds[1].plate2date)
+
     def test_msscore(self):
         """Input: the RDS build. Expected: the main-table contrasts get ms_score = -log10(p) * -logfc on their
         significant, down-regulated rows; the archived contrasts keep their exported rows; the glues (validation)
@@ -2479,6 +2588,78 @@ class TestRdsSource(unittest.TestCase):
         # the same panel rows
         key = lambda o: set(zip(o.compounds_df['gene'], o.compounds_df['compound'], o.compounds_df['plate']))
         self.assertEqual(key(rds_out), key(ref_out))
+
+
+class TestCddDates(unittest.TestCase):
+    """fn.cdd_px_sources / cdd_pair_value / fbx_dates (2026-11-19, the same helpers as MS_ML): the CDD batch date of
+    a database experiment that PX_DATES does not date. Synthetic ids only; the CDD helpers are faked."""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.px_dates = os.path.join(self.tmp.name, 'PX_dates.csv')
+        pd.DataFrame([dict(uniquecontrast='uc1', date='2026-06-16', source='FBX'),
+                      dict(uniquecontrast='uc2', date=None, source='FBX'),
+                      dict(uniquecontrast='uc9', date='2026-04-29', source='df_raw')]).to_csv(self.px_dates, index=False)
+        self.cdd = pd.DataFrame([('SRB-0000001-001', 'Pw01', '2026-05-01'), ('SRB-0000002-001', 'Pw02', '2026-08-18'),
+                                 ('SRB-0000003-001', 'Pw03', '2026-08-17'), ('SRB-0000003-001', 'Pw03', '2026-08-18')],
+                                columns=['molecule_batch_identifier', 'plate', 'date'])
+        self.cdd['date'] = pd.to_datetime(self.cdd['date'])
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_px_dates_first_then_cdd(self):
+        """Input: PX_DATES dates uc1 only (uc2 has an empty day, uc9 is not FBX); CDD lists uc2, two days for uc3 and
+        nothing for uc4. Expected: uc1 keeps its PX_DATES day; uc2 and uc3 take the latest CDD day, uc3 through the
+        Pw plate in its name; uc4 gets no day. Rationale: PX_DATES first, then CDD, as in MS_ML."""
+        report = pd.DataFrame([('uc1', 'SRB-0000001-001', 'Pw01'), ('uc2', 'SRB-0000002-001', 'Pw02'),
+                               ('uc3', 'SRB-0000003-001', 'Pw03VMBIND'), ('uc4', 'SRB-0000004-001', 'Pw04')],
+                              columns=['uniquecontrast', 'srbnumber', 'plate'])
+        out = px.fn.fbx_dates(self.px_dates, report, self.cdd, verbose=False)
+        # the PX_DATES day for uc1, the latest CDD day for uc2 and uc3, nothing for uc4
+        self.assertEqual(out, {'uc1': '2026-06-16', 'uc2': '2026-08-18', 'uc3': '2026-08-18'})
+        # without cdd: the FBX rows of PX_DATES that have a day
+        self.assertEqual(px.fn.fbx_dates(self.px_dates, verbose=False), {'uc1': '2026-06-16'})
+
+    def test_nothing_to_date(self):
+        """Input: PX_DATES dates every experiment. Expected: the CDD step adds nothing and does not fail. Rationale:
+        the normal case once the database has a datestamp."""
+        report = pd.DataFrame([('uc1', 'SRB-0000001-001', 'Pw01')], columns=['uniquecontrast', 'srbnumber', 'plate'])
+        # the empty lookup still gives the PX_DATES dict
+        self.assertEqual(px.fn.fbx_dates(self.px_dates, report, self.cdd, verbose=False), {'uc1': '2026-06-16'})
+
+    def test_cdd_pair_value_no_batch_fallback(self):
+        """Input: a known batch on a plate that CDD does not list, and the same batch on a name that holds a listed
+        Pw plate. Expected: NaN, then the CDD day. Rationale: a batch alone can point to another screen (an Evotec
+        batch run again on a Serac plate)."""
+        exp = pd.DataFrame([('SRB-0000002-001', 'Pw99'), ('SRB-0000002-001', 'DGN_A1_Pw02')], columns=['MoleculeBatchID', 'MSPlate'])
+        v = px.fn.cdd_pair_value(exp, self.cdd, 'date', 'max')
+        # no pair for Pw99
+        self.assertTrue(pd.isna(v.iloc[0]))
+        # the Pw02 inside the second name matches
+        self.assertEqual(v.iloc[1], pd.Timestamp('2026-08-18'))
+
+    def test_cdd_px_sources_reads_readouts(self):
+        """Input: two fake protocol rows, the second with no Source and no Date. Expected: (batch, plate, source, date)
+        by readout name, source upper-cased, date read from dd.mm.yyyy, NA / NaT when missing. Rationale: the CDD
+        helpers are faked, so nothing goes over the network."""
+        from types import SimpleNamespace
+        from unittest import mock
+        rows = [{'readouts': {'11': {'value': 'SRB-0000001-001'}, '12': {'value': 'Pw01'}, '13': {'value': ' Evotec '},
+                              '14': {'value': '18.08.2026'}}},
+                {'readouts': {'11': {'value': 'SRB-0000002-001'}, '12': {'value': 'Plate1'}}}]
+        fake_lib = SimpleNamespace(load_token=lambda path: 'fake-token', make_session=lambda token: 'session')
+        fake_pd = SimpleNamespace(readout_names=lambda s, v, p: {11: 'Molecule-Batch ID', 12: 'MSPlate', 13: 'Source', 14: 'Date'},
+                                  protocol_rows=lambda s, v, p: rows)
+        with mock.patch.dict(sys.modules, {'get_library': fake_lib, 'get_protocol_data': fake_pd}):
+            out = px.fn.cdd_px_sources(121861)
+        # the documented columns, one row per protocol row
+        self.assertEqual(out.columns.tolist(), ['molecule_batch_identifier', 'plate', 'source', 'date'])
+        # the source stripped and upper-cased, the day as a timestamp
+        self.assertEqual((out.loc[0, 'source'], out.loc[0, 'date']), ('EVOTEC', pd.Timestamp('2026-08-18')))
+        # a missing readout gives NA / NaT
+        self.assertTrue(pd.isna(out.loc[1, 'source']) and pd.isna(out.loc[1, 'date']))
 
 
 class TestPruneVolcanoes(unittest.TestCase):
