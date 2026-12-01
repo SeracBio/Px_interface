@@ -988,6 +988,8 @@ _INTERFACE_INJECT = '''
   #cmp-table tr.cmp-row:not(.open) .fp-caret { transform: rotate(-90deg); }
   #cmp-table .st-y { color: #2b9348; font-weight: 700; font-size: 14px; }
   #cmp-table .st-n { color: #d62828; font-weight: 700; font-size: 14px; }
+  #cmp-table .st-p svg { display: inline-block; vertical-align: middle; }
+  #cmp-table td.cmt { max-width: 280px; font-size: 11px; color: #444; }
   #cmp-table tr.cmp-detail > td { padding: 4px 10px 12px 34px; background: #fff; }
   #cmp-view .volcano { margin-top: 6px; text-align: left; }
   #cmp-view .cmp-none { color: #999; font-style: italic; padding: 6px 2px; }
@@ -2765,10 +2767,15 @@ _INTERFACE_INJECT = '''
     // --- Compound tab (2026-11-12) ---
     // Rows: the tested targets of the validation reports (__COMPOUND_TABLE__.rows, listed first), then every
     // significant (down) pair of the panel data; one row per (Molecule-Batch ID, gene), the compound id where the
-    // data has no batch id. Status bits: Primary = an experiment on a primary-screen plate (any batch); each other
-    // column = a validation plate with that suffix (same batch). Plates boxes (2026-11-12): aP / aV = the activity
-    // bits of the batch's hits on primary / validation plates and of its tested-target experiments.
-    var CT = window.__COMPOUND_TABLE__ || {cols: [], rows: [], page: 100}, CT_NOLVL = 1 << 30;
+    // data has no batch id. A report column (CT.rep[j] >= 0, 2026-12-01) shows the validation report's code of the
+    // row: Y tick, N cross, P hourglass, none empty. Plate bits: Primary = an experiment on a primary-screen plate
+    // (any batch); another plate column = a validation plate with that suffix (same batch). Plates boxes (2026-11-12):
+    // aP / aV = the activity bits of the batch's hits on primary / validation plates and of its tested-target experiments.
+    var CT = window.__COMPOUND_TABLE__ || {cols: [], rep: [], rows: [], page: 100}, CT_NOLVL = 1 << 30;
+    var CT_WAIT = '<span class="st-p" title="IN PROGRESS"><svg viewBox="0 0 16 16" width="14" height="14">'
+      + '<path d="M2.5 1.5h11M2.5 14.5h11" stroke="#a67c00" stroke-width="1.6" stroke-linecap="round"/>'
+      + '<path d="M3.6 2.3h8.8c0 3-3.3 4-3.3 5.7s3.3 2.7 3.3 5.7H3.6c0-3 3.3-4 3.3-5.7S3.6 5.3 3.6 2.3z" '
+      + 'fill="#f6c343" stroke="#a67c00" stroke-width="1" stroke-linejoin="round"/></svg></span>';
     var cmpHead = document.querySelector("#cmp-table thead"), cmpBody = document.querySelector("#cmp-table tbody"),
         cmpSearch = document.getElementById("cmp-search"), cmpCount = document.getElementById("cmp-count"),
         cmpPage = document.getElementById("cmp-page"), cmpPrev = document.getElementById("cmp-prev"),
@@ -2783,7 +2790,7 @@ _INTERFACE_INJECT = '''
     if (!Object.keys(ctHotSet).length)   // no hot target in the page: no toggle
       document.querySelectorAll("#cmp-view .cmp-hot").forEach(function(el) { el.style.display = "none"; });
     var ctRows = null, ctOrderDef = null, ctKeys = {}, ctLast = null, ctSort = {k: null, dir: 1}, ctOpen = {}, ctCarry = "",
-        ctDrawn = false, ctPage = 0, ctSpan = CT.cols.length + 4, ctSize = Math.max(1, CT.page || 100), ctTimer = null,
+        ctDrawn = false, ctPage = 0, ctSpan = CT.cols.length + 5, ctSize = Math.max(1, CT.page || 100), ctTimer = null,
         ctThumb = {};
     var ctLevels = (window.__ACTIVITIES__ || []).slice(), ctLevelIdx = {}, ctTicked = {};
     ctLevels.forEach(function(a, i) { ctLevelIdx[a] = i; });
@@ -2794,8 +2801,10 @@ _INTERFACE_INJECT = '''
     }
     function ctBuild() {
       var prim = -1, suf = {}, at = {};
-      CT.cols.forEach(function(c, j) { var C = String(c).toUpperCase(); if (C === "PRIMARY") prim = j; else suf[C] = j; });
-      ctRows = CT.rows.map(function(r) { return {mbid: r[0], gene: r[1], cmp: r[2], t: null, st: 0, aP: 0, aV: 0, tgt: 1}; });
+      CT.cols.forEach(function(c, j) { var C = String(c).toUpperCase(); if (C === "PRIMARY") prim = j; else if (CT.rep[j] < 0) suf[C] = j; });
+      ctRows = CT.rows.map(function(r) {
+        return {mbid: r[0], gene: r[1], cmp: r[2], rv: r[3], nx: r[4], cm: r[5], t: null, st: 0, aP: 0, aV: 0, tgt: 1};
+      });
       ctRows.forEach(function(r, i) { at[r.mbid + "|" + r.gene] = i; });
       Object.keys(GENE_COMPOUNDS).forEach(function(g) {
         GENE_COMPOUNDS[g].forEach(function(t) {
@@ -2815,7 +2824,7 @@ _INTERFACE_INJECT = '''
             if (i === undefined) {
               if (!b.hit) return;
               i = at[k + "|" + g] = ctRows.length;
-              ctRows.push({mbid: k, gene: g, cmp: t[0], t: null, st: 0, aP: 0, aV: 0, tgt: 0});
+              ctRows.push({mbid: k, gene: g, cmp: t[0], rv: "", nx: "", cm: "", t: null, st: 0, aP: 0, aV: 0, tgt: 0});
             }
             var r = ctRows[i];
             r.t = t; r.st |= b.st | pbit; r.aP |= b.aP; r.aV |= b.aV;
@@ -2833,8 +2842,11 @@ _INTERFACE_INJECT = '''
       rest.sort(function(x, y) { return key[x] < key[y] ? -1 : (key[x] > key[y] ? 1 : 0); });
       ctOrderDef = ctRows.slice(0, CT.rows.length).map(function(r) { return r.i; }).concat(rest);
       cmpHead.innerHTML = '<tr><th class="cmp-arw"></th><th data-k="mbid">Molecule-Batch ID</th><th data-k="gene">gene</th>'
-        + CT.cols.map(function(c, j) { return '<th class="st" data-k="' + j + '">' + rbEsc(c) + '</th>'; }).join('')
-        + '<th data-k="comment">Comment</th></tr>';
+        + CT.cols.map(function(c, j) {
+            return '<th class="st" data-k="' + j + '" title="' + (CT.rep[j] < 0 ? 'from the plates' : 'from the validation report')
+                 + '">' + rbEsc(c) + '</th>';
+          }).join('')
+        + '<th data-k="nx">Next step</th><th data-k="cm">Comment</th></tr>';
       var def = window.__ACTIVITY_DEFAULTS__;   // the Activity and devalidated boxes start as in the Explorer
       ctLevels.forEach(function(a) { ctTicked[a] = !def || def.indexOf(a) >= 0; });
       cmpDv.checked = !cmpValDefaults || cmpValDefaults.indexOf(cmpValLabelNo) >= 0;
@@ -2845,7 +2857,7 @@ _INTERFACE_INJECT = '''
     function ctTextOrder(k) {   // the row indexes in the natural order of column k, then of the other text column (cached)
       if (ctKeys[k]) return ctKeys[k];
       var pad = function(s) { return String(s).toUpperCase().replace(/[0-9]+/g, function(m) { return ("0000000000" + m).slice(-10); }); };
-      var key = ctRows.map(function(r) { return pad(r[k]) + "|" + pad(k === "mbid" ? r.gene : r.mbid); });
+      var key = ctRows.map(function(r) { return (r[k] === "" ? "\\uffff" : pad(r[k])) + "|" + pad(k === "mbid" ? r.gene : r.mbid); });
       var o = ctRows.map(function(r) { return r.i; });
       o.sort(function(x, y) { return key[x] < key[y] ? -1 : (key[x] > key[y] ? 1 : x - y); });
       return (ctKeys[k] = o);
@@ -2853,7 +2865,7 @@ _INTERFACE_INJECT = '''
     function ctVisible() {   // the rows that pass the boxes and hold every search word, in the sort order
       var words = (cmpSearch.value || "").toUpperCase().split(/[ ,;]+/).filter(Boolean), tick = CT_NOLVL, out = [], hidden = 0;
       ctLevels.forEach(function(a, i) { if (ctTicked[a]) tick |= 1 << i; });
-      var k = ctSort.k, txt = k === "mbid" || k === "gene", order = txt ? ctTextOrder(k) : ctOrderDef;
+      var k = ctSort.k, txt = ["mbid", "gene", "nx", "cm"].indexOf(k) >= 0, order = txt ? ctTextOrder(k) : ctOrderDef;
       var mP = cmpPrim.checked ? tick : 0, mV = cmpVal.checked ? tick : 0, wD = cmpDv.checked;
       for (var n = 0; n < order.length; n++) {
         var r = ctRows[txt && ctSort.dir < 0 ? order[order.length - 1 - n] : order[n]], ok = true;
@@ -2861,11 +2873,24 @@ _INTERFACE_INJECT = '''
         if (!ok) continue;
         if (((r.aP & mP) || (r.aV & mV)) && (wD || !r.dv) && (!ctHotOn || r.hot)) out.push(r); else hidden++;
       }
-      if (k !== null && !txt && k !== "comment") {   // a status column: the ticks first (a second click: last)
-        var bit = 1 << +k, y = out.filter(function(r) { return r.st & bit; }), x = out.filter(function(r) { return !(r.st & bit); });
-        out = ctSort.dir > 0 ? y.concat(x) : x.concat(y);
+      if (k !== null && !txt) {   // a status column: ticks, hourglasses, crosses, empty cells (a second click: reversed)
+        var g = [[], [], [], []];
+        out.forEach(function(r) { g[ctRank(r, +k)].push(r); });
+        if (ctSort.dir < 0) g.reverse();
+        out = [].concat.apply([], g);
       }
       return {rows: out, hidden: hidden};
+    }
+    function ctRank(r, j) {   // the sort group of a status cell: 0 tick, 1 hourglass, 2 cross, 3 empty
+      if (CT.rep[j] < 0) return r.st & (1 << j) ? 0 : 2;
+      var x = {Y: 0, P: 1, N: 2}[r.rv.charAt(CT.rep[j])];
+      return x === undefined ? 3 : x;
+    }
+    function ctCell(r, j) {   // a status cell: the report code of the row, or the plate bit
+      if (CT.rep[j] < 0) return r.st & (1 << j) ? '<span class="st-y" title="present">&#10003;</span>'
+                                                 : '<span class="st-n" title="not present">&#10007;</span>';
+      return {Y: '<span class="st-y" title="YES">&#10003;</span>', N: '<span class="st-n" title="NO">&#10007;</span>',
+              P: CT_WAIT}[r.rv.charAt(CT.rep[j])] || '';
     }
     function ctDetailHtml(r) {   // the volcanoes of the ticked plate kinds
       var wP = cmpPrim.checked, wV = cmpVal.checked;
@@ -2895,11 +2920,8 @@ _INTERFACE_INJECT = '''
         html += '<tr class="cmp-row' + (ctOpen[r.i] ? ' open' : '') + '" data-i="' + r.i + '">'
               + '<td class="cmp-arw" title="show the volcanoes"><span class="fp-caret">&#9662;</span></td>'
               + '<td class="cmp-mb">' + rbEsc(r.mbid) + '</td><td>' + rbEsc(r.gene) + '</td>'
-              + CT.cols.map(function(c, j) {
-                  return '<td class="st">' + (r.st & (1 << j) ? '<span class="st-y" title="present">&#10003;</span>'
-                                                               : '<span class="st-n" title="not present">&#10007;</span>') + '</td>';
-                }).join('')
-              + '<td class="cmt"></td></tr>'
+              + CT.cols.map(function(c, j) { return '<td class="st">' + ctCell(r, j) + '</td>'; }).join('')
+              + '<td class="cmt">' + rbEsc(r.nx) + '</td><td class="cmt">' + rbEsc(r.cm) + '</td></tr>'
               + (ctOpen[r.i] ? ctDetailHtml(r) : '');
       });
       cmpBody.innerHTML = html || '<tr><td colspan="' + ctSpan + '" class="cmp-none">'
@@ -4283,6 +4305,11 @@ _INTERFACE_INJECT = '''
 # Interactive 3D target browser (generalised axes)
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
+# the Compound tab columns of the validation report (px_fbx_glues_report, 2026-12): statuses (YES / IN PROGRESS / NO), texts
+REPORT_STATUS_COLUMNS = ('wt', 'ko_1', 'ko_2', 'bind_1', 'bind_2', 'ubi', 'shared')
+REPORT_TEXT_COLUMNS = ('next_step', 'comment')
+
+
 def plot_3d_interface(
     target_df,
     *,
@@ -4328,8 +4355,8 @@ def plot_3d_interface(
     range_defaults=None,
     z_fit_pad=None,   # with range_sliders: z axis top = the highest shown gene + this part of the z span; None -> all genes
     dev_path=None,    # URL path of the dev site (e.g. '/dev/Px_interface/'): the page shows a DEV tag there only
-    compound_table=None,   # Compound tab rows: df (molecule_batch_id, gene, compound); None -> an empty table
-    compound_table_columns=('Primary', 'WT', 'KO', 'MLN', 'BIND', 'UBI'),   # Compound tab status columns, in order
+    compound_table=None,   # Compound tab rows: df (molecule_batch_id, gene, compound + the report columns); None -> an empty table
+    compound_table_columns=('Primary', 'WT', 'KO_1', 'KO_2', 'BIND_1', 'BIND_2', 'UBI', 'MLN', 'SHARED'),   # Compound tab status columns, in order: a REPORT_STATUS_COLUMNS name (any case) from the report, else from the plates
     compound_table_page_size=100,   # Compound tab: rows per page
     hot_targets=None,   # Compound tab Targets toggle: the hot-target genes (any case); none in the page -> no toggle
     png_dpi=300,   # Explorer PNG exports (modebar camera, PNG button): pixels per inch, at the on-screen size
@@ -5719,9 +5746,12 @@ def plot_3d_interface(
             for _c, _sub in compounds_df.groupby('compound'):
                 _compound_genes[str(_c)] = sorted({str(g) for g in _sub['gene']})
         _all_compounds = sorted(_compound_genes)
-        # Compound tab: [Molecule-Batch ID, gene, compound] per tested target; the page computes the status columns
+        # Compound tab: [Molecule-Batch ID, gene, compound, report codes, next step, comment] per tested target
+        _st = [str(c).lower() for c in compound_table_columns if str(c).lower() in REPORT_STATUS_COLUMNS]
         _ct_rows = ([] if compound_table is None else
-                    compound_table[['molecule_batch_id', 'gene', 'compound']].astype(str).values.tolist())
+                    [r[:3] + [''.join(s or '-' for s in r[3:-2]), r[-2], r[-1]] for r in
+                     compound_table.reindex(columns=['molecule_batch_id', 'gene', 'compound', *_st, *REPORT_TEXT_COLUMNS])
+                     .fillna('').astype(str).values.tolist()])
         # Compound tab Targets toggle: the hot targets that the page holds, in the page spelling
         _page_genes = {str(g).upper(): str(g) for g in set(custom if have_compounds else {}) | {r[1] for r in _ct_rows}}
         hot_set = sorted({_page_genes[k] for k in (str(g).strip().upper() for g in (hot_targets or [])) if k in _page_genes})
@@ -5761,8 +5791,10 @@ def plot_3d_interface(
             'window.__STEM_TRACE__ = ' + _jsp(stem_trace) + ';\n'   # {vk: {gene: [fx,fy,aspect,isHit]}} for the hover trace (http + file://)
             'window.__VPOS__ = ' + (_jsp(vpos) if vpos else 'null') + ';\n'   # volcano gene search: {id, genes, axrect, xlim}
             'window.__DEV_PATH__ = ' + _json.dumps(dev_path or '') + ';\n'   # the same build shows a DEV tag under this path
-            'window.__COMPOUND_TABLE__ = ' + _jsp({'cols': [str(c) for c in compound_table_columns], 'rows': _ct_rows,
-                                                   'page': int(compound_table_page_size)}) + ';\n'
+            'window.__COMPOUND_TABLE__ = ' + _jsp({'cols': [str(c) for c in compound_table_columns],
+                                                   'rep': [_st.index(str(c).lower()) if str(c).lower() in _st else -1
+                                                           for c in compound_table_columns],   # place in the codes; -1: plates
+                                                   'rows': _ct_rows, 'page': int(compound_table_page_size)}) + ';\n'
             'window.__HOT_TARGETS__ = ' + _jsp(hot_set) + ';\n'
             'window.__PNG_DPI__ = ' + _json.dumps(float(png_dpi)) + ';\n'   # PNG exports: pixels per inch
             'window.__THUMB_MODE__ = ' + _json.dumps('path' if _thumb_ext else 'b64') + ';\n'

@@ -66,6 +66,14 @@ def _with_plate(df, kind):
               f'{df.loc[_no, "uniquecontrast"].nunique()} contrast(s) with no plate in the file or the name')
     return df[~_no].reset_index(drop=True)
 
+def _glues_report(df):
+    """px_fbx_glues_report with the columns of the other REPORT tables. Since 2026-12 the table holds the validation
+    report sheet: the genes are in `target_` when `target` is empty (user decision 2026-12-01), and the batch id is in
+    `molecule_batch_id`, not in `srbnumber`. The build finds the compound of an experiment from `srbnumber`."""
+    if 'target_' in df:
+        df = df.assign(target=df['target'].fillna(df['target_'])).drop(columns='target_')
+    return df if 'srbnumber' in df else df.rename(columns={'molecule_batch_id': 'srbnumber'})
+
 def volcano_colour(meas, report, measure, thr=0.05):
     """
     The flag that colours the volcano points (user decision 2026-10-23). On an experiment whose REPORT names
@@ -114,17 +122,31 @@ def validation_target_rows(report, compounds_df, meas):
 def tested_target_pairs(report, mbid_of):
     """
     The rows of the Compound tab (user decision 2026-11-12): one per (Molecule-Batch ID, gene) that a
-    validation report names as a target (`target`, ';'-separated). The page computes the status columns.
-    param df report: per-contrast REPORT of the validation plates (uniquecontrast, compound, target)
+    validation report names as a target (`target`, ';'-separated). The report columns of a row (user decision
+    2026-12-01) join the report rows of its batch and gene: a status is Y when a row says YES, else P when a row
+    says IN PROGRESS (any case, any separator), else N when a row says NO, else ''; a text joins the different
+    texts with ' | '. The page computes the plate columns (Primary, MLN).
+    param df report: per-contrast REPORT of the validation plates (uniquecontrast, compound, target, and the
+                     fn.REPORT_STATUS_COLUMNS / fn.REPORT_TEXT_COLUMNS that it has)
     param Series mbid_of: uniquecontrast -> Molecule-Batch ID (a contrast without one gives no row)
-    return df: molecule_batch_id, gene, compound (unique, sorted)
+    return df: molecule_batch_id, gene, compound, then the report columns of `report` (unique, sorted)
     """
-    t = (report.loc[report['target'].notna(), ['uniquecontrast', 'compound', 'target']].astype(str)
-         .assign(gene=lambda d: d['target'].str.split(';')).explode('gene'))
+    st = [c for c in fn.REPORT_STATUS_COLUMNS if c in report]
+    tx = [c for c in fn.REPORT_TEXT_COLUMNS if c in report]
+    t = (report.loc[report['target'].notna(), ['uniquecontrast', 'compound', 'target', *st, *tx]]
+         .astype({'uniquecontrast': str, 'compound': str, 'target': str})
+         .assign(gene=lambda d: d['target'].str.split(';')).explode('gene', ignore_index=True))
     t['gene'] = t['gene'].str.strip()
     t['molecule_batch_id'] = t['uniquecontrast'].map(mbid_of)
-    return (t[t['gene'].ne('') & t['molecule_batch_id'].notna()][['molecule_batch_id', 'gene', 'compound']]
-            .drop_duplicates().sort_values(['molecule_batch_id', 'gene']).reset_index(drop=True))
+    # a status as a code: YES -> Y, IN PROGRESS -> P, NO -> N
+    t[st] = t[st].apply(lambda s: s.astype(str).str.upper().str.replace('[^A-Z]', '', regex=True)
+                                   .map({'YES': 'Y', 'INPROGRESS': 'P', 'NO': 'N'}))
+    agg = {'compound': 'first',
+           **{c: lambda s: min(s.dropna(), key='YPN'.index, default='') for c in st},
+           **{c: lambda s: ' | '.join(dict.fromkeys(x for x in s.dropna().astype(str).str.strip() if x)) for c in tx}}
+    return (t[t['gene'].ne('') & t['molecule_batch_id'].notna()]
+            .groupby(['molecule_batch_id', 'gene'], as_index=False).agg(agg)
+            .sort_values(['molecule_batch_id', 'gene']).reset_index(drop=True))
 
 def gene_ms_score(mscore, val_ms):
     """
@@ -579,6 +601,8 @@ class DATA():
          exports: the plate sits in the contrast name) and px_fbx_report + px_fbx_glues_report. A contrast that
          was uploaded two times keeps its newest insert (highest id). On a contrast in both a main and a glues
          table, the glues copy wins: a validation export counts as the newer one, as in the tranche folders.
+         px_fbx_glues_report (2026-12) holds its genes in `target_` (`target` empty) and its batch ids in
+         `molecule_batch_id` (no `srbnumber`): _glues_report gives it the columns of the other REPORT tables.
         -Keep the FBX experiments that PX_DATES dates (the database has no date yet), then add the PX_ARCHIVE_DIR
          rows: the Dropbox rows of the experiments that the database lacks. On a contrast in both, the database wins.
         -With PX_DATES_FROM_CDD (absent = false), also keep a database experiment that PX_DATES does not date, when
@@ -601,7 +625,7 @@ class DATA():
         # an experiment that PX_DATES does not date: the CDD batch date of its (batch, plate) pair
         self.CDD_DATES = {}
         if getattr(params, 'PX_DATES_FROM_CDD', False):
-            report = _ensure_plate(pd.concat([read(t) for t in ('px_fbx_report', 'px_fbx_glues_report')] + [arc['report']],
+            report = _ensure_plate(pd.concat([read('px_fbx_report'), _glues_report(read('px_fbx_glues_report')), arc['report']],
                                              ignore_index=True))
             cdd = fn.cdd_px_sources(params.CDD_PX_PROTOCOL, vault=getattr(params, 'CDD_VAULT', 7108),
                                     token_file=getattr(params, 'CDD_TOKEN_FILE', '~/.cdd_token'))
@@ -614,6 +638,7 @@ class DATA():
                                      ('report', ['uniquecontrast'], 'px_fbx_report', 'px_fbx_glues_report')):
             # newest insert per row, in the PX_DATES scope
             m, v = (read(t).sort_values('id').drop_duplicates(key, keep='last') for t in (main, val))
+            v = _glues_report(v) if kind == 'report' else v
             n_out = len((set(m['uniquecontrast']) | set(v['uniquecontrast'])) - scope)
             m, v = m[m['uniquecontrast'].isin(scope)], v[v['uniquecontrast'].isin(scope)]
 
@@ -732,7 +757,8 @@ class OUTPUT():
         SRC = (SRC.dropna(subset=['batch', 'plate']).drop_duplicates(['batch', 'plate'])
                .rename(columns={'batch': 'MoleculeBatchID', 'plate': 'MSPlate'}))
         _cols = ['uniquecontrast', 'compound', 'plate', 'concentration', 'activity',
-                 'nr_down', 'cell_line', 'condition', 'target']   # target: validation exports only
+                 'nr_down', 'cell_line', 'condition', 'target',   # target: validation exports only
+                 *fn.REPORT_STATUS_COLUMNS, *fn.REPORT_TEXT_COLUMNS]   # the Compound tab columns of px_fbx_glues_report
         rep_dr = (data.df_raw[['uniquecontrast', 'MoleculeBatchID', 'MSPlate', 'compound']]
                   .drop_duplicates('uniquecontrast')
                   .merge(SRC, on=['MoleculeBatchID', 'MSPlate'], how='left')
@@ -910,6 +936,7 @@ class OUTPUT():
             chemlib = data.serac_df[['compound', 'smiles']].drop_duplicates('compound')
             n_genes = meas.dropna(subset=['logfc', 'pvalue']).groupby('uniquecontrast')['genes'].nunique().rename('n_genes')
             rep = self.report[['uniquecontrast', 'compound', 'plate', 'concentration', 'activity', 'target']].drop_duplicates('uniquecontrast')
+            rep_st = self.report[['uniquecontrast', *fn.REPORT_STATUS_COLUMNS, *fn.REPORT_TEXT_COLUMNS]].drop_duplicates('uniquecontrast')
             _hit = meas.loc[(meas['significant'] == 1) & (meas['logfc'] < 0), ['genes', 'uniquecontrast', 'logfc', 'pvalue']]
             hits = _hit.merge(rep, on='uniquecontrast', how='left').rename(columns={'genes': 'gene'})
             hits = hits[hits['compound'].notna() & hits['compound'].str.startswith('SRB-')]
@@ -1088,7 +1115,7 @@ class OUTPUT():
             # --- Compound tab: the tested targets of the validation reports, with the batch ids of the panel rows ---
             _mb = (compounds_df.dropna(subset=['molecule_batch_id']).drop_duplicates('uniquecontrast')
                    .set_index('uniquecontrast')['molecule_batch_id'])
-            compound_table = tested_target_pairs(rep[rep['plate'].isin(_val_plates)], _mb)
+            compound_table = tested_target_pairs(rep[rep['plate'].isin(_val_plates)].merge(rep_st, on='uniquecontrast', how='left'), _mb)
             print(f'> Compound tab: {len(compound_table):,} tested-target rows '
                   f'({compound_table["molecule_batch_id"].nunique():,} molecule batches)')
 
@@ -1122,6 +1149,9 @@ class OUTPUT():
             if self.compound_table is None:
                 print('> no compound_table.parquet (a checkpoint from before 2026-11-12): the Compound tab is empty '
                       'until a build with IFACE_OVERWRITE=true')
+            elif 'wt' not in self.compound_table:
+                print('> compound_table.parquet has no report columns (a checkpoint from before 2026-12-01): the WT .. '
+                      'Comment cells of the Compound tab stay empty until a build with IFACE_OVERWRITE=true')
             with open(os.path.join(params.IFACE_DIR, 'plate2date.json')) as _fh:
                 self.plate2date = json.load(_fh)
             print(f'> loaded interface inputs from {params.IFACE_DIR}/ | iface_df {self.iface_df.shape}, '
@@ -1231,7 +1261,8 @@ class OUTPUT():
             z_fit_pad=getattr(params, 'Z_FIT_PAD', 0.05),  # MS axis top = the highest shown gene + this part of the span (config Z_FIT_PAD)
             dev_path=re.sub(r'^https?://[^/]+', '', getattr(params, 'PUBLISH_DEV_URL', '') or '') or None,  # DEV tag under this URL path
             compound_table=self.compound_table,  # Compound tab rows: the tested targets of the validation reports
-            compound_table_columns=getattr(params, 'COMPOUND_TABLE_COLUMNS', ['Primary', 'WT', 'KO', 'MLN', 'BIND', 'UBI']),
+            compound_table_columns=getattr(params, 'COMPOUND_TABLE_COLUMNS',
+                                           ['Primary', 'WT', 'KO_1', 'KO_2', 'BIND_1', 'BIND_2', 'UBI', 'MLN', 'SHARED']),
             compound_table_page_size=getattr(params, 'COMPOUND_TABLE_PAGE_SIZE', 100),   # Compound tab rows per page
             hot_targets=(pd.read_csv(params.HOT_TARGETS)['genes'].tolist()
                          if getattr(params, 'HOT_TARGETS', None) else None),   # Compound tab Targets toggle (config HOT_TARGETS)

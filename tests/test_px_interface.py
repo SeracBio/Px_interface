@@ -556,8 +556,17 @@ class TestValidationDir(unittest.TestCase):
         ID, target gene): 3 batches x 2 genes. Rationale: the tab lists the tested targets, one row per batch."""
         c7, c8 = make_synthetic.COMPOUNDS[7], make_synthetic.COMPOUNDS[8]
         want = [(f'{c}-{b}', g, c) for c, b in ((c7, '001'), (c8, '001'), (c8, '002')) for g in make_synthetic.GENES[:2]]
+        ct = self.out.compound_table
         # the rows, in Molecule-Batch ID then gene order
-        self.assertEqual([tuple(r) for r in self.out.compound_table.itertuples(index=False)], want)
+        self.assertEqual([tuple(r) for r in ct[['molecule_batch_id', 'gene', 'compound']].itertuples(index=False)], want)
+        # the report codes of each batch (2026-12-01): YES wins over the other rows, then IN PROGRESS, then NO
+        codes = {b: ''.join(r) for b, r in zip(ct['molecule_batch_id'], ct[list(px.fn.REPORT_STATUS_COLUMNS)].values.tolist())}
+        self.assertEqual(codes, {f'{c7}-001': 'YYYPNYY', f'{c8}-001': 'YNPNNNN', f'{c8}-002': 'NNNNNNN'})
+        # the texts of a batch: the different texts of its rows
+        txt = ct.drop_duplicates('molecule_batch_id').set_index('molecule_batch_id')
+        self.assertEqual(txt.loc[f'{c7}-001', 'next_step'], 'repeat the KO')
+        self.assertEqual(set(txt.loc[f'{c8}-001', 'comment'].split(' | ')), {'first run', 'second run'})
+        self.assertEqual(txt.loc[f'{c8}-002', 'comment'], 'negative result')
 
     def test_compound_table_checkpoint(self):
         """Input: a second get_iface with IFACE_OVERWRITE=False. Expected: it loads compound_table.parquet, equal to
@@ -579,10 +588,14 @@ class TestValidationDir(unittest.TestCase):
         with open('tmp_vdir/out_test/interfaces/Serac_Px_interface_data.js') as f:
             m = re.search(r'window\.__COMPOUND_TABLE__ = JSON\.parse\((".*?")\);', f.read())
         ct = json.loads(json.loads(m.group(1)))
-        # the status columns: Primary, then the validation suffixes and UBI
-        self.assertEqual(ct['cols'], ['Primary', 'WT', 'KO', 'MLN', 'BIND', 'UBI'])
-        # the tested-target rows are the table rows
-        self.assertEqual([tuple(r) for r in ct['rows']], [tuple(r) for r in self.out.compound_table.itertuples(index=False)])
+        # the status columns (2026-12-01): Primary and MLN from the plates, the others from the validation report
+        self.assertEqual(ct['cols'], ['Primary', 'WT', 'KO_1', 'KO_2', 'BIND_1', 'BIND_2', 'UBI', 'MLN', 'SHARED'])
+        self.assertEqual(ct['rep'], [-1, 0, 1, 2, 3, 4, 5, -1, 6])
+        # the tested-target rows: the batch, gene and compound, the report codes in column order, the next step, the comment
+        t = self.out.compound_table.fillna('')
+        st = ['wt', 'ko_1', 'ko_2', 'bind_1', 'bind_2', 'ubi', 'shared']
+        self.assertEqual(ct['rows'], [[r.molecule_batch_id, r.gene, r.compound, ''.join(getattr(r, c) or '-' for c in st),
+                                       r.next_step, r.comment] for r in t.itertuples(index=False)])
         # the rows per page come from config COMPOUND_TABLE_PAGE_SIZE (50 in the fixture, 100 by default)
         self.assertEqual(ct['page'], 50)
         with open('tmp_vdir/out_test/interfaces/Serac_Px_interface.html') as f:
@@ -617,6 +630,14 @@ class TestValidationDir(unittest.TestCase):
         # an open row shows the plate rows of the ticked kinds only
         self.assertIn('return isValidationPlate(pl[0]) ? wV : wP;', html)
         self.assertIn('volcanoHtml(r.t, vps, r.gene, r.cmp)', html)
+        # a report column is not a plate suffix; its cell shows the row's code: tick, cross, yellow hourglass, or empty
+        self.assertIn('else if (CT.rep[j] < 0) suf[C] = j;', html)
+        self.assertIn("P: CT_WAIT}[r.rv.charAt(CT.rep[j])] || '';", html)
+        self.assertIn('fill="#f6c343"', html)
+        # a status sort groups ticks, hourglasses, crosses, empty cells; Next step and Comment sort as text, empty last
+        self.assertIn('var x = {Y: 0, P: 1, N: 2}[r.rv.charAt(CT.rep[j])];', html)
+        self.assertIn('txt = ["mbid", "gene", "nx", "cm"].indexOf(k) >= 0', html)
+        self.assertIn('<th data-k="nx">Next step</th><th data-k="cm">Comment</th>', html)
 
     def test_hot_targets(self):
         """Input: the fixture HOT_TARGETS CSV (G_00000, G_00020, G_00021, g_00030 in lower case, and G_99999 outside the
@@ -655,6 +676,24 @@ class TestTestedTargetPairs(unittest.TestCase):
         # one row per batch and gene, sorted; no row without a target or without a batch id
         self.assertEqual([tuple(r) for r in out.itertuples(index=False)],
                          [('C1-001', 'G1', 'C1'), ('C1-001', 'G2', 'C1'), ('C1-002', 'G1', 'C1')])
+
+    def test_report_columns(self):
+        """Input: two report rows of batch C1-001 (target 'G1') and one of C1-002, with ubi YES / NO, bind_1 'in-progress'
+        / NO, shared NO / an unknown value, two different comments and one repeated next step (user decision 2026-12-01).
+        Expected: one code per status: Y when a row says YES, else P for IN PROGRESS (any case, any separator), else N,
+        else ''; the texts join the different texts in row order."""
+        rep = pd.DataFrame({'uniquecontrast': ['u1', 'u2', 'u3'], 'compound': ['C1'] * 3, 'target': ['G1', 'G1', 'G1'],
+                            'ubi': ['YES', 'NO', 'NO'], 'bind_1': ['in-progress', 'NO', None], 'shared': ['NO', 'n/a', 'maybe'],
+                            'next_step': ['repeat', 'repeat ', None], 'comment': ['first', 'second', '']})
+        out = px.tested_target_pairs(rep, pd.Series({'u1': 'C1-001', 'u2': 'C1-001', 'u3': 'C1-002'})).set_index('molecule_batch_id')
+        # YES wins; IN PROGRESS wins over NO; NO; an empty or unknown value gives ''
+        self.assertEqual(out.loc['C1-001', ['ubi', 'bind_1', 'shared']].tolist(), ['Y', 'P', 'N'])
+        self.assertEqual(out.loc['C1-002', ['ubi', 'bind_1', 'shared']].tolist(), ['N', '', ''])
+        # the different texts, stripped, in row order
+        self.assertEqual(out.loc['C1-001', ['next_step', 'comment']].tolist(), ['repeat', 'first | second'])
+        self.assertEqual(out.loc['C1-002', ['next_step', 'comment']].tolist(), ['', ''])
+        # only the report columns that the input has
+        self.assertEqual(out.columns.tolist(), ['gene', 'compound', 'bind_1', 'ubi', 'shared', 'next_step', 'comment'])
 
 
 class TestValidationTargetRows(unittest.TestCase):
@@ -2460,6 +2499,48 @@ class TestRdsSource(unittest.TestCase):
             arc = pd.read_parquet(os.path.join(self.params.PX_ARCHIVE_DIR, f'fbx_{k}.parquet'))
             # the archived experiments = the experiments of the folder that the database lacks (+ the glues-only score)
             self.assertEqual(set(arc['uniquecontrast']), old | ({self.moved} if k == 'msscore' else set()), k)
+
+    def test_glues_report_target_from_target_(self):
+        """Input: the fake database with the genes of px_fbx_glues_report moved from `target` (now empty) to `target_`,
+        as in the real table on 2026-12-01. Expected: FBX_REPORT has the same targets as the normal RDS build, and no
+        `target_` column. Rationale: user decision 2026-12-01, the build reads target_ when target is empty."""
+        from unittest import mock
+        db = dict(self.db, px_fbx_glues_report=self.db['px_fbx_glues_report'].assign(target_=lambda d: d['target'], target=None))
+        data = px.DATA()
+        with mock.patch.object(px.fn, 'rds_table', side_effect=lambda table, **kw: db[table].copy()):
+            data.load_rds_fbx(self.params)
+        got, ref = (d.FBX_REPORT.set_index('uniquecontrast')['target'].sort_index() for d in (data, self.rds[0]))
+        # the glues contrasts keep their targets
+        self.assertGreater(ref.notna().sum(), 0)
+        pd.testing.assert_series_equal(got, ref, check_dtype=False)
+        # target_ does not reach the report
+        self.assertNotIn('target_', data.FBX_REPORT.columns)
+
+    def test_glues_report_of_2026_12(self):
+        """Input: the fake database with px_fbx_glues_report in the columns of the real table on 2026-12-01: the genes
+        in `target_` (`target` empty) and the batch ids in `molecule_batch_id` (no `srbnumber`). Expected: the compounds
+        of the glues contrasts, the panel rows and the Compound tab rows of the normal RDS build. Rationale: without
+        `srbnumber` the validation experiments lost their compound, and the page showed no validation volcano."""
+        import copy
+        from unittest import mock
+        g = self.db['px_fbx_glues_report']
+        db = dict(self.db, px_fbx_glues_report=g.rename(columns={'srbnumber': 'molecule_batch_id'}).assign(target_=g['target'], target=None))
+        p = copy.copy(self.params)
+        p.IFACE_DIR = os.path.join(self.tmp.name, 'iface_rds_2026_12')
+        with mock.patch.object(px.fn, 'rds_table', side_effect=lambda table, **kw: db[table].copy()):
+            data, out = self._build(p)
+        (ref_data, ref), ucs = self.rds, sorted(set(g['uniquecontrast']))
+        # every glues contrast keeps its compound
+        self.assertGreater(ref_data.uc2compound.reindex(ucs).notna().sum(), 0)
+        pd.testing.assert_series_equal(data.uc2compound.reindex(ucs), ref_data.uc2compound.reindex(ucs))
+        # the same panel rows, with the tested-target rows
+        cols = ['gene', 'compound', 'plate', 'uniquecontrast', 'is_target']
+        got, exp = (o.compounds_df[cols].astype(str).sort_values(cols).reset_index(drop=True) for o in (out, ref))
+        self.assertTrue(exp['is_target'].eq('True').any())
+        pd.testing.assert_frame_equal(got, exp)
+        # the same Compound tab rows
+        self.assertGreater(len(ref.compound_table), 0)
+        pd.testing.assert_frame_equal(out.compound_table, ref.compound_table)
 
     def test_measure_and_report_reproduced(self):
         """Input: the same experiments from the database + the archive. Expected: FBX_MEASURE and FBX_REPORT equal

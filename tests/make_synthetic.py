@@ -224,7 +224,8 @@ def add_validation_dir(out_rel, seed=7):
     adds new plates, and holds a contrast with no plate in its name. The earlier folder holds a primary
     reference on the FBX plate Pw00. Every contrast has the target 'G_00000;G_00001'. The later folder
     also holds a second batch (002) of one compound on a new plate (Pw22VD), where both target genes are
-    not significant (a negative validation result). Sets VALIDATION_DIR in <out_rel>/config.yaml."""
+    not significant (a negative validation result). Each report row also has the Compound tab report columns
+    (wt .. shared, next_step, comment, as in px_fbx_glues_report). Sets VALIDATION_DIR in <out_rel>/config.yaml."""
     out, rng, rid = os.path.join(REPO_ROOT, out_rel), np.random.RandomState(seed), itertools.count(1)
     vdir = os.path.join(out, 'validation')
     dot = lambda c: c.replace('-', '.')
@@ -236,10 +237,19 @@ def add_validation_dir(out_rel, seed=7):
                                            (c8, cuc(c8, 'Pw21VD_WT'), 'WT'), (c8, cuc(c8, 'Pw21VD_KO'), 'KO'),
                                            (c8, cuc(c8, 'Pw22VD_WT', '002'), 'WT'), (c8, cuc(c8, 'Pw22VD_KO', '002'), 'KO'),
                                            (c8, f'{dot(c8)}.001_vs_DMSO_DG37_A01', '')]}
+    # the Compound tab report columns (wt .. shared, next_step, comment): the rows of one batch disagree on purpose
+    rc = ('wt', 'ko_1', 'ko_2', 'bind_1', 'bind_2', 'ubi', 'shared', 'next_step', 'comment')
+    st = {cuc(c7, 'Pw20VD_WT'): ('YES', 'YES', 'YES', 'In progress', 'NO', 'NO', 'YES', '', ''),
+          cuc(c7, 'Pw20VD_KO'): ('YES', 'YES', 'YES', 'NO', 'NO', 'YES', 'NO', 'repeat the KO', ''),
+          cuc(c8, 'Pw21VD_WT'): ('YES', 'NO', 'IN PROGRESS', 'NO', 'NO', 'NO', 'NO', '', 'first run'),
+          cuc(c8, 'Pw21VD_KO'): ('YES', 'NO', 'IN PROGRESS', 'NO', 'NO', 'NO', 'NO', '', 'second run'),
+          cuc(c8, 'Pw22VD_WT', '002'): ('NO',) * 7 + ('', 'negative result'),
+          cuc(c8, 'Pw22VD_KO', '002'): ('NO',) * 7 + ('', 'negative result')}
     for (date, fname), exps in folders.items():
         d = os.path.join(vdir, date); os.makedirs(d, exist_ok=True)
         pd.DataFrame([{'id': next(rid), 'uniquecontrast': uc, 'srbnumber': uc.split('_vs_')[0].replace('.', '-'), 'condition': cond,
-                       'target': f'{GENES[0]};{GENES[1]}'} for c, uc, cond in exps]
+                       'target': f'{GENES[0]};{GENES[1]}', **dict(zip(rc, st.get(uc, ('NO',) * 7 + ('', ''))))}
+                      for c, uc, cond in exps]
                      ).to_csv(os.path.join(d, f'{fname}_REPORT.csv'), index=False)
         rows = []
         for c, uc, cond in exps:

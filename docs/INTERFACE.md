@@ -333,9 +333,20 @@ rounded to step multiples, so round handle values land **exactly** — MS step =
   `CT_NOLVL`, bit 30, for a hit with no level). `aV` also takes the levels of the batch's tested-target rows
   (`pl[11]` on a validation plate); a tested target with neither gets `aV = CT_NOLVL`. A ride-along row (`pl[6]`,
   the stem completion or the attached primary) sets only `st`, as in the Explorer's `visPlates`. Thus a tick
-  always has its volcano in the open row. A suffix that is not in `__VALIDATION_SUFFIXES__` (UBI for now) never
+  always has its volcano in the open row. A suffix that is not in `__VALIDATION_SUFFIXES__` never
   matches, so it shows a red cross. Default order (`ctOrderDef`): the tested targets in their build order, then
   the other rows by `mbid|gene` (code-unit order, fast). `ctThumb[compound]` = the first image key `t[1]`.
+- **Report columns** (2026-12-01, user decision): `__COMPOUND_TABLE__ = {cols, rep, rows: [[mbid, gene, compound,
+  codes, next_step, comment]], page}`. `rep[j]` = the place of column j in `codes`, or -1 for a plate column; a
+  `cols` name is a report column when its lower case is in `fn.REPORT_STATUS_COLUMNS` (wt, ko_1, ko_2, bind_1,
+  bind_2, ubi, shared). `codes` holds one character per report column: `Y` (YES), `P` (IN PROGRESS), `N` (NO),
+  `-` (none). The build makes them in `tested_target_pairs`: the report rows of a (batch, gene) join, Y if a row
+  says YES, else P (the value without its non-letters, upper case = INPROGRESS), else N; the texts join their
+  different values with ` | `. `combine_datasets` keeps these columns in `_cols`; `get_iface` merges them
+  (`rep_st`) into the validation report rows before `tested_target_pairs`. A report column is never a plate
+  suffix (`suf`). `ctCell` draws ✓ / ✗ / `CT_WAIT` (a yellow SVG hourglass) / empty; a significant pair has
+  `rv = ""`, so its report cells are empty. `ctRank` sorts a status column in four groups (tick, hourglass, cross,
+  empty); `nx` / `cm` (Next step, Comment) sort as text through `ctTextOrder`, with the empty cells last.
 - **Filter area** (2026-11-12): the Plates boxes `#cmp-prim` / `#cmp-val` (they replace the Rows boxes
   "tested targets" / "significant pairs", user decision 2026-11-12) and the Activity boxes `#cmp-acts` (start as
   `__ACTIVITY_DEFAULTS__`) with "all" / "none": `ctVisible` keeps a row when `(aP & mP) || (aV & mV)`, where
@@ -601,11 +612,12 @@ while `valCatShown.rest` is false. The `.iface` session does not save `valCatSho
 - **`VOLCANO_GENE_SEARCH`** — `true`/absent: the build writes the volcano gene-search files (`gpos/`, about
   250 MB on real data) and `__VPOS__ = {id, genes, axrect, xlim}`; `false`: `__VPOS__ = null` and no search
   bar. `build_interface` passes it as `plot_3d_interface(volcano_gene_search=)`.
-- **`COMPOUND_TABLE_COLUMNS`** (2026-11-12) — the status columns of the Compound tab, in order (default
-  `[Primary, WT, KO, MLN, BIND, UBI]`). `Primary` = the primary screen; each other name = a validation plate
-  suffix. Add a new suffix (e.g. UBI) also to `VALIDATION_PLATE_SUFFIXES` when its plates exist; else the
-  plates count as primary-screen plates. `build_interface` passes it as
-  `plot_3d_interface(compound_table_columns=)`, with `compound_table=` (the rows), into `__COMPOUND_TABLE__`.
+- **`COMPOUND_TABLE_COLUMNS`** (2026-11-12; report columns 2026-12-01) — the status columns of the Compound tab,
+  in order (default `[Primary, WT, KO_1, KO_2, BIND_1, BIND_2, UBI, MLN, SHARED]`). A name in
+  `fn.REPORT_STATUS_COLUMNS` (any case) takes its value from `px_fbx_glues_report`; `Primary` = the primary screen;
+  any other name = a validation plate suffix (add a new suffix also to `VALIDATION_PLATE_SUFFIXES` when its plates
+  exist; else the plates count as primary-screen plates). Next step and Comment always follow. `build_interface`
+  passes it as `plot_3d_interface(compound_table_columns=)`, with `compound_table=` (the rows), into `__COMPOUND_TABLE__`.
 - **`COMPOUND_TABLE_PAGE_SIZE`** (2026-11-12) — rows per page of the Compound tab (default 100). `build_interface`
   passes it as `plot_3d_interface(compound_table_page_size=)`, into `__COMPOUND_TABLE__.page`.
 - **`HOT_TARGETS`** (2026-11-12) — a CSV of hot-target genes (column `genes`; the real file also has

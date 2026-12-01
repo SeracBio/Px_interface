@@ -3,6 +3,81 @@ _Durable, aggregate memory of this repo — read at session start. Aggregate onl
 
 ## Where we are now
 - **Focus:** building the per-gene 3D Px interface (`Serac_Px_interface.html`) via `fn.plot_3d_interface`.
+- **Ubiquitinomics in the interface (2026-12-01, STE; user request): design decided, building not started.** User
+  decisions: Compound tab only; in an open row, a Ubiquitinomics section under the proteomics volcanoes;
+  compound-against-DMSO experiments only, every time point, shortest first (user mock-up title: batch + time); labels
+  only on the sites of the row's gene, the other site names on hover; a gene search in the plots as for the proteomics
+  volcanoes (`gpos` method). Open: (a) start now with the experiment names (my recommendation: mark "batch unknown" /
+  "time unknown") or wait for `px_ubiquitinomics_report`; (b) the 15 Bz experiments (9 against DMSO with Bz, 6 against
+  DMSO without) in or out. Plan: (1) loader + checkpoint; (2) one cached volcano per experiment + a per-experiment
+  site-position file that the page loads on demand; (3) the Compound tab section; (4) tests, docs, headless check, dev.
+  Table format, gene names, how to query, name counts: see "Px database: the ubiquitinomics table".
+  Notebook `vignettes/MS_Interface.ipynb`: apply waits until the user saves and closes it. The scratch copy holds cell
+  `49067db7` = one experiment (EXPERIMENT, TARGET in red; tested: 27,214 sites, 482 significant up, 7 target sites;
+  the 482 black labels overlap, top-N labels offered) and cell `532e871c` = the `px_ubiquitinomics_report` check (it
+  stops with UndefinedTable until the table exists). Cell `eefcf55c` is the user's own query cell. The first version of
+  `49067db7` (TARGET only: the 4 experiments where the gene has the most significant up sites) is in the session
+  scratchpad (`ubi_cell.py`, not durable). The live notebook has had no outputs since the user's VS Code save at
+  08:30:55; `nb_edit.py checkout` writes only the scratch copy (checked), so the tools did not clear them.
+- **Validation plates and targets lost from the dev build of 2026-12-01 06:11 — fixed, rebuilt on dev 07:01, NOT promoted (STE; user
+  report "I don't see the validated targets / the KO plates and MLN").** Cause: the new `px_fbx_glues_report` (the
+  validation report sheet) has no `srbnumber`; its batch ids are in `molecule_batch_id`. `DATA.uc2compound` reads
+  `srbnumber`, so all 151 glues experiments lost their compound and `get_iface` dropped their hits. Build log:
+  `validation targets: added 0`, `validation MS score on 0 target experiment rows`, `Compound tab: 0 tested-target
+  rows`. Checkpoint (counts only): 0 panel rows on the 38 default-ticked plates of 2026-10-06 (21 KO, 17 WT), 0 on
+  the 5 BIND plates of 2026-08-17 and on 4 of its 5 KO and 4 of its 5 WT plates. The one MLN plate (2026-06-01, from the archive)
+  kept 580 rows; its block starts unticked (SHOW_PLATE = the 2026-10-06 block). My dry run of the same morning checked
+  `target_` only, so its estimate "about 30 report rows" was wrong: the build gave 0. **Fix:** `_glues_report`
+  (Px_interface.py) takes `target_` where `target` is empty and reads `molecule_batch_id` as `srbnumber`, in the
+  loader and in the CDD-date step. Real table after the fix: 151 of 151 experiments get a compound, all in the
+  chemical library, 74 with a target (2026-08-17: BIND 16, KO 17, WT 17; 2026-10-06: KO 49, WT 42; no MLN). New
+  `test_glues_report_of_2026_12` (the old loader reproduces the three zero lines and fails); 165 tests OK. The new
+  tables `px_fbx_report_busy_validation` (326 experiments, DG43 / DG44 plates) and `px_fbx_report_284busy` do not
+  hold these experiments (0 of 151); the build does not read them. The user rebuilt (06:56) and published to dev:
+  `validation targets: added 13`, `validation MS score on 34 target experiment rows (29 genes)`, `Compound tab: 30
+  tested-target rows (29 molecule batches)`. **Target loss measured (same day, user question on a row with a KO
+  volcano but no KO_1 / KO_2 tick):** the old Dropbox validation exports (20260817, 20261006) name a target for all
+  151 experiments of the table; `target_` names one for 74. Lost: 77 experiments of 38 molecules (all the molecules
+  without a target); 6 of the other 74 name other genes than the exports. Why such a row shows a KO volcano but no
+  KO_1 / KO_2 tick: see "How to read a Compound tab row" under Interface conventions.
+  Open: ask the table owner to restore the targets; or (user decision needed) take the export target as a fallback.
+- **Compound tab v2, step 1 (2026-12-01, STE; user request): built and tested, NOT published.** Final user
+  decision: keep one row per (Molecule-Batch ID, gene) (a per-molecule table was "very difficult"); add the report
+  columns WT, KO_1, KO_2, BIND_1, BIND_2, UBI, SHARED, Next step, Comment; a status is ✓ if any row of the batch
+  says YES, else the yellow hourglass for IN PROGRESS, else ✗; keep Primary and MLN (plates); keep the hit rows,
+  the filters and the volcano drop-down. Config `COMPOUND_TABLE_COLUMNS: [Primary, WT, KO_1, KO_2, BIND_1, BIND_2,
+  UBI, MLN, SHARED]`; `fn.REPORT_STATUS_COLUMNS` / `REPORT_TEXT_COLUMNS`; codes Y / P / N / - per report column in
+  `__COMPOUND_TABLE__.rows[i][3]`, `rep` = their places. Checks: 164 tests OK (new `test_report_columns`, updated
+  compound-table tests; the fixture reports disagree on purpose); headless synthetic page: codes as expected, hit
+  rows empty, status / text sorts, no JS error. The live page needs a build with `IFACE_OVERWRITE: true` (an old
+  checkpoint prints a note and leaves the cells empty). Earlier plan (per-molecule rows, Batch `001;002`) dropped.
+  **Real-data dry run (counts only, 2026-12-01):** `tested_target_pairs` on px_fbx_glues_report gives 30 (batch,
+  gene) rows, 29 batches, 30 genes; wt / ko_1 / ko_2 all YES; bind_1 4 YES / 26 NO; bind_2 26 / 4; ubi 10 / 20;
+  shared 17 / 13; no next step or comment. The 2026-11-25 page had 81 report rows for 66 molecules, so the table
+  reload of `target_` probably lost the targets of the 38 molecules without one: a full build now would drop to
+  about 30 report rows. Told the user to check with the table owner first. (Corrected the same day: the real build
+  gave 0, because the table also lost `srbnumber`; see the top item.)
+  The first design asked for: one row per molecule with Molecule, Batch (e.g. `001;002`), Target, WT, KO_1, KO_2,
+  BIND_1, BIND_2, UBI, SHARED, Next step, Comment; IN PROGRESS = a yellow hourglass; only Next step and Comment
+  may be empty. `px_fbx_glues_report` on 2026-12-01 (aggregates only; scratchpad scripts `rds_report_check*.py`):
+  151 rows, one per contrast, no re-upload; 67 molecules, 69 molecule-batch ids. All the new columns exist:
+  wt, ko_1, ko_2, bind_1, bind_2, ubi, shared are NOT NULL; next_step, comment, source are nullable and empty in
+  every row. Status values: YES / NO only (no IN PROGRESS yet); wt, ko_1, ko_2 are YES in every row.
+  **`target` is NULL in every row; the genes sit in a new column `target_`** (74 rows, 29 molecules, 30 genes,
+  2 rows ';'-separated, one value per molecule; 38 molecules have none). ubi differs between the rows of 11
+  molecules and shared of 34, with no pattern by condition. `batch` text: `-N` in 131 rows (6 differ from the
+  batch of their molecule_batch_id) or `-001;-002` in 20 rows. **Risk:** 149 of the 151 contrasts come from the DB
+  (none in the archive), so a build with `IFACE_OVERWRITE: true` gives no target to `volcano_colour`,
+  `validation_target_rows`, `tested_target_pairs` and `validation_experiment_scores`. A build that loads the saved
+  inputs is not affected. **Fixed 2026-12-01 (user decision 1): `load_rds_fbx` takes `target_` where `target` is
+  empty** (new `test_glues_report_target_from_target_`; a check with an unknown column name keeps 0 of 7 targets).
+  User decisions 2026-12-01: Batch = every batch number of the `batch` texts, 3 digits, `001;002` (19 molecules
+  have two or more); statuses as ✓ / ✗ / yellow hourglass; keep the Primary and MLN columns; keep the filters and
+  the volcano drop-down. Still open: the ubi / shared rule, the molecules without a target, the hit rows. For the
+  user: local lists `report_ubi_shared_differ.csv` (39 molecules, 91 rows: ubi only 5, shared only 28, both 6) and
+  `report_molecules_without_target.csv` (38 molecules) in the session scratchpad, never printed here. The built
+  page of 2026-11-25 has 81 report rows (66 molecules) and 384,714 rows in all (19,897 shown with the default
+  filters): nearly every row is a hit row from the panel data.
 - **Pin search: paste a list (2026-11-25, STE; user request "BRAF, EGFR"): built and tested, NOT published.**
   A paste into "search or paste a list to pin…" with a separator (any character outside `[\w.-]`) pins every gene
   or compound that `exactMatch` finds (exact, any case, as Enter), with one `Plotly.redraw`. A note in the
@@ -822,6 +897,22 @@ data shares the namespace); no real PNGs so thumbnails are RDKit-rendered from `
   (they are display-only context, not hits/exports); `buildVolcanoHtml` tags them `.vcomp` + a
   `.vns` "not significant" label. Verified end-to-end (`test_validation_stem_completion` + headless
   CDP): `Pw10` shows WT/MLN hits + a KO "not significant" cell; `Pw11` shows WT only (KO omitted).
+- **How to read a Compound tab row (2026-12-01, STE; user-confirmed on one row of the dev build; no gene,
+  compound or plate named, user request).** An open (batch, gene) row can show three volcanoes:
+  - Primary: a primary-screen plate where the gene is a significant down hit. This gives the ✓ in the Primary
+    column (any batch). The primary attach puts it first when the gene also has a validation-plate hit.
+  - WT: a validation plate where the gene is a significant down hit.
+  - KO: the KO plate of the same validation set. It shows only beside the WT hit (stem completion,
+    `is_completion`): the gene is measured there, but it is not a hit.
+  The report columns (WT, KO_1, KO_2, BIND_1, BIND_2, UBI, SHARED, Next step, Comment) go on a row only when
+  `px_fbx_glues_report` names its gene in `target` / `target_` (`tested_target_pairs`). Without that gene the row
+  is a hit row, and its report cells stay empty, also when the report rows of the batch say YES. The checked row:
+  the KO and WT report rows of its batch are in RDS with WT / KO_1 / KO_2 = YES and an empty `target_`; the KO
+  measurements are in `px_fbx_glues` (about 8,100 genes, the gene included); the local archive has none. The old
+  Dropbox export of 2026-10-06 names two target genes for both experiments, so the table lost them (part of the
+  77 experiments in "Where we are now"). The `rds` build does not read the Dropbox validation exports. Two first
+  readings that were wrong: the validation plates come from RDS, not from Dropbox; the primary hit is on a
+  primary-screen plate, not on a plate of the validation set.
 - **gene research** is sourced from `config.GENE_RESEARCH` (whole-genome ~10K-gene JSON) and
   **filtered to plotted genes** before injection (`__GENE_RESEARCH__`) to bound the payload; the
   build prints `[gene_research] kept/total — MB injected`.
@@ -1120,6 +1211,40 @@ and a *merged* cluster means either a <55px (tight, good) gap or an overlap (loo
   `1920,1080`, `2560,1080`). The plot is `responsive:true`; a layout bug that fits a tall window can overflow
   a short laptop window — that's exactly how the fixed-aspect regression slipped through (looked fine at
   1900×1000, broke at 1920×800). Also fire a `resize` event ~0.6s after load so the CSS-boxed plot re-fits.
+
+## Px database: the ubiquitinomics table (2026-12-01, STE; aggregates only)
+- **Tables.** Only `px_ubiquitinomics`. `px_ubiquitinomics_report` (molecule, molecule_batch_id, timepoint,
+  concentration, experiment, target, info, source; from the user's table picture) is not in the database yet: no
+  schema that the login can see has it. Notebook cell `532e871c` shows it when it exists.
+- **Size.** 5,131,281 rows; 147 experiments in `uniqueubicontrast` (the old column name `uniquecontrast` is gone);
+  median 32,463 sites per experiment, max 74,542. Significant up sites (significant and logfc >= 0) per experiment:
+  median 15, max 557. Rows repeat (one per precursor): use `SELECT DISTINCT` for a plot.
+- **Columns.** `contrast` = '<condition> - <reference>'. `condition` = the molecule, sometimes with batch, time point
+  and Bz (`<MOL>`, `<MOL>-002`, `<MOL>-001_60_Bz`, `DMSO_60`). `genes` = gene names (';'). `genes_ptm` = gene + site
+  (e.g. HERC2_K3716). `pg` = the modified peptide (UniMod:121 = the GG remnant of ubiquitin, UniMod:35 = oxidation),
+  not the protein group. `pg_original` = the protein group (UniProt accessions, ';'). `logfc`, `se_coeff` = text, but
+  all are plain numbers; se_coeff > 0. `significant` = 'True' / 'False' text (4 NULL). `testing_class` = complete /
+  incomplete / DMSO_imputed.
+- **Gene names (`genes`).** 10,703 distinct values; 91 rows have none. ';' separates names, never ':'. 1,628,312
+  rows (32%; 4,996 values) hold 2 to 29 names, with no empty part. 97.6% of these rows repeat one gene (4,730
+  values, e.g. PCM1;PCM1); 2.4% name different genes (266 values, e.g. HSPA1A;HSPA1B, CALM1;CALM2;CALM3), and 168 of
+  these 266 also repeat one (e.g. EIF3CL;EIF3C;EIF3C). Cause: `genes` has one name for each accession of
+  `pg_original` (the same count in 94% of these rows). Isoforms of one gene repeat its name (Q15154;Q15154-5 ->
+  PCM1;PCM1); a peptide that is in two genes gives two names (P0DMV8;P0DMV9 -> HSPA1A;HSPA1B). Display proposal (not
+  decided): show each name once (PCM1;PCM1 -> PCM1).
+- **How to query.** A gene: `'<gene>' = ANY(string_to_array(genes, ';'))`. `genes = '<gene>'` misses the rows with
+  several names: a user query found 0 rows because that molecule's rows hold '<gene>;<gene>'. A molecule with all its
+  batches: `condition LIKE '<MOL>%'`; `condition = '<MOL>'` misses its batch experiments (`<MOL>-002`). Login:
+  `fn.rds_query(sql, params.RDS_HOST, params.RDS_DATABASE, params.RDS_CRED_FILE, params.RDS_CA_BUNDLE)`; never a
+  user, host or password in a cell.
+- **Experiment names** (masked shapes, counts only). 139 of 147 are compound against DMSO (88 molecules: 77 in the
+  interface panel, 51 in px_fbx_glues_report); the other 8 are not (the ones seen are DMSO controls). Contrast shapes:
+  `<MOL> - DMSO` 60, `<MOL>-001 - DMSO` 38, `<MOL>-001_60 - DMSO_60` 11, `<MOL>-001_60_Bz - DMSO_60_Bz` 9,
+  `<MOL>-001_60_Bz - DMSO_60` 6. Batch in the name: 79; time point: 39 (10: 5, 30: 5, 60: 28, 180: 1); concentration:
+  none. Experiments per molecule: 1 for 64 molecules, 2 for 16, 3 for 4, 7 for 3, 10 for 1. Without the report table
+  (batches of the 2026-12-01 checkpoint): no batch in the name 60 = 49 whose molecule has one batch in the page + 7
+  molecules not in the page + **4 with an unclear batch row**; no time in the name 100 = 64 alone in their molecule +
+  **36 in 19 molecules with an unknown time order**.
 
 ## Decisions & conventions
 - All parameters/paths live in `config/config.yaml`; data paths are absolute (Dropbox/local). Dropbox paths keep
@@ -2093,7 +2218,8 @@ and a *merged* cluster means either a <55px (tight, good) gap or an overlap (loo
   **Tables (`public`):** `px_fbx_measure` (54.8M rows, 14 GB; numbers as `varchar`, all parse; `significant`
   '0'/'1') = FBX_MEASURE; `px_fbx_report` (6,486 rows; no `target`) = FBX_REPORT; `px_fbx_glues` (no `plate`)
   + `px_fbx_glues_report` (has `target`, 151 contrasts) = the VALIDATION_DIR exports; `px_fbx_msscore` only the
-  20 plates of 2026-10-06. Not for the interface: `px_ip`, `px_ubiquitinomics`, `opentarget`, `maintable`,
+  20 plates of 2026-10-06. Not for the interface (2026-12-01: `px_ubiquitinomics` now planned for the Compound tab,
+  see "Px database: the ubiquitinomics table"): `px_ip`, `px_ubiquitinomics`, `opentarget`, `maintable`,
   `px_ms_score_glues` (40 rows: per-target scores of the validation, like the skipped Dropbox per-target MSSCORE;
   `pg_class.reltuples` showed 0 because the table was never analysed — use `count(*)` for small tables). `px_fbx_measure_284busy` is **malformed** (no column holds a contrast, no numeric
   `logfc`; its contrasts do not match `px_fbx_report_284busy`); its plates are not in the interface.
@@ -2313,3 +2439,34 @@ and a *merged* cluster means either a <55px (tight, good) gap or an overlap (loo
   `_INTERFACE_INJECT` (the `#gene-search` placeholder and tip; a `paste` listener after `wireSearch`), README
   ("Pin a list of genes"), docs/INTERFACE.md ("Pin search: paste a list"), test `test_pin_search_pastes_a_list`.
   No change to the build or the data.
+- 2026-11-25 — **Hot-target count (user question "86 targets?"; counts only).** The config `HOT_TARGETS` CSV has
+  89 rows and 89 different genes: no blank, no repeat, also in any case. `genes_ori` also has 89 different names;
+  `genes` differs from `genes_ori` in 16 rows. The page built 2026-11-25 08:56 holds 70 of the 89 in
+  `__HOT_TARGETS__`; the other 19 are not in the page data.
+- 2026-12-01 — **RDS check for the Compound tab v2 (STE; user request; aggregates only).** See "Where we are now".
+  Found the empty `target` (genes in `target_`), the ubi / shared differences inside molecules and the two
+  `batch` forms. No code change.
+- 2026-12-01 — **`target_` fallback (STE; user decision).** `load_rds_fbx` fills the empty `target` of
+  `px_fbx_glues_report` from `target_` and drops `target_`. Changed: Px_interface.py (`load_rds_fbx` + docstring),
+  README (`rds` source), test `test_glues_report_target_from_target_`. The next build with `IFACE_OVERWRITE: true`
+  keeps the validation targets.
+- 2026-12-01 — **Compound tab report columns (STE; user decisions).** See "Where we are now". Changed:
+  functions.py (`REPORT_STATUS_COLUMNS`, `REPORT_TEXT_COLUMNS`, `plot_3d_interface` columns default + `rep` + codes;
+  page JS `CT_WAIT`, `ctCell`, `ctRank`, Next step / Comment cells and text sort), Px_interface.py
+  (`tested_target_pairs`, `_cols`, `rep_st`, a note for an old checkpoint), config `COMPOUND_TABLE_COLUMNS`,
+  tests/make_synthetic.py (report columns), tests, README, docs/INTERFACE.md.
+- 2026-12-01 — **What ko_1 / ko_2 mean (user question; aggregates only).** Not per batch: ko_2 is YES also in the
+  131 rows of molecules with one batch. Not two KO proteomics runs: each batch has at most one KO contrast (66
+  batches have one; the contrast names end in KO, never KO1 / KO2). wt, ko_1, ko_2 are YES in all 151 rows, written
+  by the loader (no column default), so the data cannot separate the meanings. bind_1 / bind_2 are always opposite
+  (exactly one YES per row) and do not follow the BIND experiments (3 of 16 molecules with one have bind_1 YES; 5
+  without one have it). Best reading: report-sheet flags (two KO lines or repeats; one binding choice in two
+  columns). Only the table owner can confirm.
+- 2026-12-01 — **How to read a Compound tab row (STE; user question; no gene, compound or plate named, user
+  request).** See Interface conventions. Checks: RDS and checkpoint queries with flags and counts only (scratchpad
+  `row_trace.py`, `ko_presence.py`, `old_target_check.py`, `target_loss_check.py`).
+- 2026-12-01 — **px_ubiquitinomics format (STE; user questions; aggregates only).** New section "Px database: the
+  ubiquitinomics table": columns, gene names (';', repeats from isoforms), how to query a gene and a molecule, name
+  counts. The ubiquitinomics item of "Where we are now" now holds only decisions, open points, plan and notebook state.
+  Scratchpad checks: `ubi_check*.py`, `ubi_names.py`, `ubi_ambiguity.py`, `multi_gene_check.py`, `multi_gene_pg.py`,
+  `user_query_check*.py`.

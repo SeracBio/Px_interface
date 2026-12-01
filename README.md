@@ -103,7 +103,11 @@ over the VPN) instead of the Dropbox tranche folders. `PX_SOURCE` in the config 
 - **`rds`** — `load_new_df` reads `px_fbx_measure` + `px_fbx_glues` (the validation exports, with the plate
   in the contrast name) and `px_fbx_report` + `px_fbx_glues_report`. `fn.rds_table` streams each table in a
   read-only session with a verified certificate (`RDS_*` keys; the password file is `RDS_CRED_FILE`). A
-  contrast that was uploaded two times keeps its newest insert. The MS score is `-log10(p) × -logfc` on the
+  contrast that was uploaded two times keeps its newest insert. Since 2026-12, `px_fbx_glues_report` keeps its
+  genes in `target_` and leaves `target` empty, and keeps its batch ids in `molecule_batch_id` (no `srbnumber`).
+  `_glues_report` takes `target_` where `target` is empty and reads `molecule_batch_id` as `srbnumber`. The
+  build finds the compound of an experiment from `srbnumber`: without it, the build drops every validation
+  experiment of the table. The MS score is `-log10(p) × -logfc` on the
   significant, down-regulated rows of the main table: the formula of the platform's MSSCORE exports. A
   glues contrast gets no formula score; it keeps the score of an older FBX export from the archive, as in
   the last build. The validation MS score (one per target) comes from `px_ms_score_glues`. The plate dates
@@ -524,12 +528,17 @@ with its panels. Compound is a table with one row per Molecule-Batch ID and gene
 - **Significant pairs**: each gene that an experiment of the batch significantly down-modulated (the hits of the
   Explorer panel; about 374,000 rows). Where the data has no batch ID, the row shows the compound ID.
 
-| Column | A green tick means | A red cross means |
+| Column | Source | It shows |
 |---|---|---|
-| Primary | the compound has an experiment on a primary-screen plate for the gene (any batch) | no such experiment |
-| WT, KO, MLN, BIND | the same batch has a validation plate with that suffix for the gene | no such plate |
-| UBI | (no UBI plates yet) | always, for now |
-| Comment | (empty until its database table exists) | |
+| Primary | the plates | a green tick: the compound has an experiment on a primary-screen plate for the gene (any batch); a red cross: none |
+| WT, KO_1, KO_2, BIND_1, BIND_2, UBI | the validation report (`px_fbx_glues_report`, 2026-12-01) | a green tick: YES; a yellow hourglass: IN PROGRESS; a red cross: NO |
+| MLN | the plates | a green tick: the same batch has a validation plate with the suffix MLN for the gene; a red cross: none |
+| SHARED | the validation report | as WT |
+| Next step, Comment | the validation report | the text (empty when the report has none) |
+
+The report has one row per experiment (WT, KO, BIND …) of a batch, and these rows can disagree. A status is YES
+when one row of the batch says YES, else IN PROGRESS when one row says so, else NO. A text joins the different
+texts with ` | `. A significant pair has no report row, so its report cells are empty.
 
 The filter area above the table:
 
@@ -555,7 +564,8 @@ The filter area above the table:
   pass, and the rows that the filters hide.
 
 - Click a column title to sort the table. Click it again to reverse the order. The first sort of a text column
-  takes about 0.5 s on the full table.
+  takes about 0.5 s on the full table. A status column puts the ticks first, then the hourglasses, the crosses
+  and the empty cells. Next step and Comment sort as text, with the empty cells last.
 - Click the arrow at the left of a row to show the volcanoes of the compound for the gene on the ticked
   plates. A search bar under the arrow works as in Explorer: the pinned genes show in every open volcano and in
   Explorer.
@@ -564,11 +574,13 @@ The filter area above the table:
   search then holds the compound and the gene, and their rows are open.
 - A link with `#Tab=Compound` opens the Compound tab, e.g. `…/Px_interface/#Tab=Compound`.
 
-Config `COMPOUND_TABLE_COLUMNS` sets the status columns and their order. When UBI plates exist, add `UBI`
-also to `VALIDATION_PLATE_SUFFIXES`. The "in process" status (a yellow hourglass) will come from a database
-table later. The page builds the significant rows from the panel data when the tab opens (about 1 s on the full
-data), so they need no extra download. The tested targets need a build with `IFACE_OVERWRITE: true` once, which
-writes `IFACE_DIR/compound_table.parquet`.
+Config `COMPOUND_TABLE_COLUMNS` sets the status columns and their order (default `[Primary, WT, KO_1, KO_2,
+BIND_1, BIND_2, UBI, MLN, SHARED]`). A report column name (WT, KO_1, KO_2, BIND_1, BIND_2, UBI, SHARED, any case)
+takes its value from the report. Primary and any other name come from the plates (a validation plate suffix).
+Next step and Comment always come last. The page builds the significant rows from the panel data when the tab
+opens (about 1 s on the full data), so they need no extra download. The tested targets and their report values
+need a build with `IFACE_OVERWRITE: true`, which writes `IFACE_DIR/compound_table.parquet`. A build from an older
+checkpoint prints a note and leaves the report cells empty.
 
 The browser does not send the part after `#` to the server, so the link needs no server change.
 It also works on the Dropbox copy (`Serac_Px_interface.html#Plate=…`). A changed link in an open tab
