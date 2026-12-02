@@ -1103,6 +1103,17 @@ _INTERFACE_INJECT = '''
                                      border-radius: 50%; cursor: pointer; z-index: 5; }
   :is(#hover-img, #cmp-view) .volcano .vstem .vhot:hover { box-shadow: 0 0 0 2px #1D6FB8 inset; }
   :is(#hover-img, #cmp-view) .volcano .vns { color: #b8860b; font-style: italic; }
+  /* Compound tab with ubiquitinomics plots: a Proteomics and an Ubiquitinomics bar, the plots of the batch in one row */
+  #cmp-view .vsec { margin: 10px 0 2px; padding: 3px 10px; background: #a7c7e7; color: #fff; font: 700 13px sans-serif;
+                    letter-spacing: 0.08em; text-transform: uppercase; text-align: center; border-radius: 5px; }
+  #cmp-view .volcano .ustem { display: flex; flex-direction: row; gap: 8px; align-items: flex-start; flex-wrap: nowrap;
+                              overflow-x: auto; padding-bottom: 4px; }
+  #cmp-view .volcano .ustem .vcell { flex: 0 0 auto; text-align: center; }
+  #cmp-view .volcano .ustem .vcell .vlabel { text-align: center; font-weight: 600; color: #1D3557; }
+  #cmp-view .volcano .uwrap { position: relative; display: inline-block; }
+  #cmp-view .ulegend { font-size: 10px; color: #555; margin: 4px 0 2px; }
+  #cmp-view .ulegend .udot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin: 0 4px 0 10px;
+                             vertical-align: middle; }
   /* Pin the Plotly plot to a bounded box to the RIGHT of the filter panel and ABOVE the
      range panel, instead of letting the responsive plot fill the whole window. This makes
      the plot fit + stay centred on ANY viewport (incl. short laptop screens) — a window-
@@ -2532,6 +2543,24 @@ _INTERFACE_INJECT = '''
     var VPOS = window.__VPOS__ || null;
     var vposIdx = {}, vposUp = {}, vposImg = {}, vposWait = {}, volPins = [];   // pins stay across ligands and genes
     if (VPOS) VPOS.genes.forEach(function(g, i) { vposIdx[g] = i; vposUp[g.toUpperCase()] = g; });
+    // --- Ubiquitinomics plots of the Compound tab (2026-12-02): __UBI__ = {base, axrect, up, exp: [[image, title], ...],
+    // bat: {batch: [exp index, ...]}, genes}. The sites of a plot: <base>/upos/<image hash>.js, loaded by <script> when an
+    // open row shows the plot: __uposAdd(image, [xmin, xmax, ymin, ymax], {gene: [[site, logfc, log10 SE], ...]}).
+    // A gene of UBI.genes (no volcano measures it) joins the search index after the volcano genes: not measured there.
+    var UBI = window.__UBI__ || null;
+    var uposImg = {}, uposWait = {}, UCOL_ROW = "#d62728", UCOL_PIN = "#1D3557";
+    if (VPOS && UBI) UBI.genes.forEach(function(g) { vposIdx[g] = VPOS.genes.length; vposUp[g.toUpperCase()] = g; VPOS.genes.push(g); });
+    window.__uposAdd = function(fn, lim, genes) {
+      uposImg[fn] = {lim: lim, g: genes};
+      placeRings();
+    };
+    function loadUpos(fn) {
+      if (uposWait[fn]) return;
+      uposWait[fn] = 1;
+      var s = document.createElement("script");
+      s.src = UBI.base + "/upos/" + fn.replace(/[.]svg$/, "") + ".js";
+      document.head.appendChild(s);
+    }
     var VCOL_DN = "#ff0051", VCOL_UP = "#008bfb";   // the colours of significant points in the volcano images
     window.__vposAdd = function(fn, ymax, b64) {
       var s = atob(b64), q = new Uint8Array(s.length);
@@ -2614,6 +2643,46 @@ _INTERFACE_INJECT = '''
           var n = svgEl("text", {x: (a.x + 4).toFixed(1), y: (a.y + 11).toFixed(1), "font-size": 10,
                                  "font-style": "italic", fill: "#888"});
           n.textContent = "not measured: " + pm.miss.join(", ");
+          svg.appendChild(n);
+        }
+      });
+      if (UBI) placeUbi();
+    }
+    // The overlay of each ubiquitinomics plot: the sites of the row's gene in red with their names, then the sites of the
+    // pinned genes; "no site:" names the genes without a site in the plot.
+    function placeUbi() {
+      document.querySelectorAll(".uwrap").forEach(function(wrap) {
+        var obj = wrap.querySelector("object.vobj"), box = obj && ringFor(obj, 0, 0); if (!box) return;
+        var svg = wrap.querySelector(":scope > .vringsvg");
+        if (!svg) { svg = svgEl("svg", {"class": "vringsvg"}); wrap.appendChild(svg); }
+        svg.setAttribute("width", box.w); svg.setAttribute("height", box.h);
+        while (svg.firstChild) svg.removeChild(svg.firstChild);
+        var fn = obj.getAttribute("data-ufn"), d = uposImg[fn];
+        if (!d) { loadUpos(fn); return; }
+        var A = UBI.axrect, L = d.lim, g = wrap.getAttribute("data-g"), miss = [];
+        [g].concat(volPins.filter(function(p) { return p !== g; })).forEach(function(gene, k) {
+          var col = k ? UCOL_PIN : UCOL_ROW;
+          if (!d.g[gene]) { miss.push(gene); return; }
+          d.g[gene].forEach(function(s) {
+            var fx = A[0] + (s[1] - L[0]) / (L[1] - L[0]) * (A[2] - A[0]),
+                fy = 1 - (A[1] + (s[2] - L[2]) / (L[3] - L[2]) * (A[3] - A[1])), p = ringFor(obj, fx, fy), lft = fx > 0.7;
+            svg.appendChild(svgEl("circle", {cx: p.x.toFixed(1), cy: p.y.toFixed(1), r: 3.5, fill: col, stroke: "#fff",
+                                             "stroke-width": 0.8}));
+            var t = svgEl("text", {x: (lft ? p.x - 5 : p.x + 5).toFixed(1), y: (p.y - 4).toFixed(1),
+                                   "text-anchor": lft ? "end" : "start", "font-size": 9, "font-weight": 700, fill: col});
+            t.textContent = s[0];
+            svg.appendChild(t);
+            var h = svgEl("circle", {cx: p.x.toFixed(1), cy: p.y.toFixed(1), r: 7, fill: "transparent", "class": "vpin-hit"}),
+                tt = svgEl("title", {});
+            tt.textContent = s[0] + " · logfc " + s[1].toFixed(2) + " · SE " + Math.pow(10, s[2]).toPrecision(2);
+            h.appendChild(tt);
+            svg.appendChild(h);
+          });
+        });
+        if (miss.length) {
+          var a = ringFor(obj, A[0], 1 - A[3]), n = svgEl("text", {x: (a.x + 4).toFixed(1), y: (a.y + 11).toFixed(1),
+                                                                  "font-size": 10, "font-style": "italic", fill: "#888"});
+          n.textContent = "no site: " + miss.join(", ");
           svg.appendChild(n);
         }
       });
@@ -2892,13 +2961,29 @@ _INTERFACE_INJECT = '''
       return {Y: '<span class="st-y" title="YES">&#10003;</span>', N: '<span class="st-n" title="NO">&#10007;</span>',
               P: CT_WAIT}[r.rv.charAt(CT.rep[j])] || '';
     }
-    function ctDetailHtml(r) {   // the volcanoes of the ticked plate kinds
+    function ubiHtml(r) {   // the Ubiquitinomics section of an open row: the plots of the row's batch, shortest time first ("" if none)
+      var ix = UBI ? UBI.bat[r.mbid] || [] : [];
+      if (!ix.length) return "";
+      var h = '<div class="vsec">Ubiquitinomics</div><div class="ulegend"><span class="udot" style="background:' + UBI.up
+            + '"></span>significant up<span class="udot" style="background:' + UCOL_ROW + '"></span>sites of ' + rbEsc(r.gene)
+            + '</div><div class="ustem">';
+      ix.forEach(function(i) {
+        var e = UBI.exp[i];
+        h += '<div class="vcell"><div class="vlabel">' + rbEsc(e[1]) + '</div><div class="uwrap" data-g="' + rbEsc(r.gene) + '">'
+           + '<object class="vobj" type="image/svg+xml" data="' + UBI.base + '/' + e[0] + '" data-ufn="' + e[0] + '"></object></div></div>';
+      });
+      return h + '</div>';
+    }
+    function ctDetailHtml(r) {   // the volcanoes of the ticked plate kinds; the ubiquitinomics plots of the batch (if any) under them
       var wP = cmpPrim.checked, wV = cmpVal.checked;
       var vps = r.t ? r.t[3].filter(function(pl) { return isValidationPlate(pl[0]) ? wV : wP; }) : [];
-      var v = vps.length ? volcanoHtml(r.t, vps, r.gene, r.cmp) : "";
+      var v = vps.length ? volcanoHtml(r.t, vps, r.gene, r.cmp) : "", u = ubiHtml(r);
       return '<tr class="cmp-detail" data-i="' + r.i + '"><td colspan="' + ctSpan + '">'
-           + (v ? (VPOS ? vsearchHtml() : '') + '<div class="volcano">' + v + '</div>'
+           + ((v || u) && VPOS ? vsearchHtml() : '')
+           + (u ? '<div class="vsec">Proteomics</div>' : '')
+           + (v ? '<div class="volcano">' + v + '</div>'
                 : '<div class="cmp-none">no volcano of this compound for this gene on the ticked plates</div>')
+           + (u ? '<div class="volcano">' + u + '</div>' : '')
            + '</td></tr>';
     }
     function ctImgHtml(c) {   // the structure image of compound c, as in the Explorer cells
@@ -4359,6 +4444,9 @@ def plot_3d_interface(
     compound_table_columns=('Primary', 'WT', 'KO_1', 'KO_2', 'BIND_1', 'BIND_2', 'UBI', 'MLN', 'SHARED'),   # Compound tab status columns, in order: a REPORT_STATUS_COLUMNS name (any case) from the report, else from the plates
     compound_table_page_size=100,   # Compound tab: rows per page
     hot_targets=None,   # Compound tab Targets toggle: the hot-target genes (any case); none in the page -> no toggle
+    ubi_experiments=None,   # Compound tab Ubiquitinomics plots: Px_interface.ubi_experiments rows; None -> no section
+    ubi_sites=None,         # their sites (uniqueubicontrast, genes, genes_ptm, logfc, se_coeff, significant)
+    ubi_dir=None,           # folder of the plot images + site files (write_ubi_plots); None -> no section
     png_dpi=300,   # Explorer PNG exports (modebar camera, PNG button): pixels per inch, at the on-screen size
     activity_defaults=None,
     control_genes=(),
@@ -5303,6 +5391,13 @@ def plot_3d_interface(
             _json.dump(image_vk, _fh)
         vpos = _write_volcano_gene_files(volcano_dir, _vsrc, {f: image_vk[f] for f in _files if f in image_vk},
                                          sig_col=_scol, xlim=volcano_xlim, stem_ymax=_ymx)
+    # Compound tab Ubiquitinomics plots (2026-12-02): one image + one site file per experiment; the genes that only
+    # these plots hold join the volcano gene search
+    ubi = None
+    if ubi_experiments is not None and len(ubi_experiments) and ubi_dir and html_path:
+        ubi = write_ubi_plots(ubi_experiments, ubi_sites, ubi_dir, os.path.dirname(os.path.abspath(html_path)),
+                              size_px=volcano_size_px)
+        ubi['genes'] = sorted(set(ubi['genes']) - set(vpos['genes'])) if vpos else []
     # gene → marker size (px) by how many DISTINCT compounds the gene is a significant hit
     # in — a grand total across all plates/activities, so it's a fixed per-gene property, NOT
     # filter-reactive. Counts 1..N-1 and >N-1 map to size_buckets; a gene with 0 hits (rare,
@@ -5790,6 +5885,7 @@ def plot_3d_interface(
             'window.__VOLCANO_BASE__ = ' + _json.dumps(_volcano_base) + ';\n'
             'window.__STEM_TRACE__ = ' + _jsp(stem_trace) + ';\n'   # {vk: {gene: [fx,fy,aspect,isHit]}} for the hover trace (http + file://)
             'window.__VPOS__ = ' + (_jsp(vpos) if vpos else 'null') + ';\n'   # volcano gene search: {id, genes, axrect, xlim}
+            'window.__UBI__ = ' + (_jsp(ubi) if ubi else 'null') + ';\n'   # Compound tab Ubiquitinomics plots: {base, axrect, up, exp, bat, genes}
             'window.__DEV_PATH__ = ' + _json.dumps(dev_path or '') + ';\n'   # the same build shows a DEV tag under this path
             'window.__COMPOUND_TABLE__ = ' + _jsp({'cols': [str(c) for c in compound_table_columns],
                                                    'rep': [_st.index(str(c).lower()) if str(c).lower() in _st else -1
@@ -7165,6 +7261,122 @@ def _write_volcano_gene_files(volcano_dir, vsrc, image_vk, *, sig_col='significa
     print(f'> volcano gene search: {len(idx["genes"]):,} genes x {len(image_vk):,} volcanoes '
           f'({len(todo):,} file(s) written, {len(image_vk) - len(todo):,} cached) -> {out}')
     return {'id': idx['id'], 'genes': idx['genes'], 'axrect': list(_VOLCANO_AXRECT), 'xlim': [float(x) for x in xlim]}
+
+
+def _ubi_site_label(genes_ptm, gene):
+    """The name of a ubiquitinomics site under one of its genes: the ';'-parts of `genes_ptm` that name this gene, once
+    each (isoforms: 'PCM1_K123;PCM1_K456'), else the whole `genes_ptm`, else the gene (no site name)."""
+    parts = [p for p in dict.fromkeys(str(genes_ptm).split(';')) if p.startswith(f'{gene}_')]
+    return ';'.join(parts) or str(genes_ptm) or str(gene)
+
+
+def _ubi_plot_svg(sites, size_px=350, up_color='#0000ff', ns_color='#dddddd'):
+    """
+    One plot of the Ubiquitinomics section of the Compound tab, as the user's plot (2026-12-01): logfc against
+    log10(se_coeff). Each site is a grey point of one raster layer; a significant up site (significant and logfc >= 0)
+    is a blue vector point with a <title> of its name (genes_ptm), so a hover shows the name. The axes rect is
+    _VOLCANO_AXRECT; the limits are the data range + 5% on each side (the matplotlib default of the user's plot). The
+    page draws the sites of the row's gene and of the pinned genes over the image.
+    :param DataFrame sites: one experiment: genes_ptm, logfc, se_coeff, significant (bool)
+    :return tuple: (svg text, [xmin, xmax, ymin, ymax])
+    """
+    import io
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+    s = sites.assign(y=np.log10(sites['se_coeff'].where(sites['se_coeff'] > 0))).dropna(subset=['logfc', 'y'])
+    lim = []
+    for v in (s['logfc'], s['y']):
+        lo, hi = float(v.min()), float(v.max())
+        pad = (hi - lo) * 0.05 or 0.5
+        lim += [lo - pad, hi + pad]
+    up = s['significant'].astype(bool) & (s['logfc'] >= 0)
+    L, B, R, T = _VOLCANO_AXRECT
+    fig = plt.figure(figsize=(size_px / 100, size_px / 100), dpi=100)
+    ax = fig.add_axes([L, B, R - L, T - B])
+    ax.scatter(s.loc[~up, 'logfc'], s.loc[~up, 'y'], s=6, c=ns_color, edgecolor='none', rasterized=True, zorder=1)
+    ax.scatter(s.loc[up, 'logfc'], s.loc[up, 'y'], s=14, c=up_color, edgecolor='none', zorder=3).set_gid('ubi-up')
+    ax.set(xlim=lim[:2], ylim=lim[2:], xlabel='log2(foldchange)', ylabel='log10(Standard Error)')
+    ax.grid(True, color='#ebebeb')
+    ax.set_axisbelow(True)
+    buf = io.StringIO()
+    fig.savefig(buf, format='svg')
+    plt.close(fig)
+
+    # a <title> with the site name in each blue point (matplotlib writes one <g> per point, in order)
+    ns = '{http://www.w3.org/2000/svg}'
+    ET.register_namespace('', ns[1:-1])
+    root = ET.fromstring(buf.getvalue())
+    for g in root.iter(ns + 'g'):
+        if g.get('id') == 'ubi-up':
+            for pt, name in zip([c for c in g if c.tag == ns + 'g'], s.loc[up, 'genes_ptm'].fillna('').astype(str)):
+                t = ET.Element(ns + 'title')
+                t.text = name
+                pt.insert(0, t)
+    return ET.tostring(root, encoding='unicode'), [round(x, 6) for x in lim]
+
+
+def _ubi_site_positions(sites):
+    """{gene: [[site name, logfc, log10 se_coeff], ...]} of one experiment, for the page overlay (the row's gene and
+    the pinned genes): a site goes under each gene of its `genes` (';', once each), named by _ubi_site_label; the
+    values are rounded to 3 decimals. A site without a gene, logfc or se_coeff > 0 has no entry."""
+    s = sites.assign(y=np.log10(sites['se_coeff'].where(sites['se_coeff'] > 0))).dropna(subset=['genes', 'logfc', 'y'])
+    out = {}
+    for genes, ptm, x, y in zip(s['genes'].astype(str), s['genes_ptm'].fillna('').astype(str), s['logfc'], s['y']):
+        for g in dict.fromkeys(p.strip() for p in genes.split(';')):
+            if g:
+                out.setdefault(g, []).append([_ubi_site_label(ptm, g), round(float(x), 3), round(float(y), 3)])
+    return out
+
+
+def write_ubi_plots(experiments, sites, ubi_dir, page_dir, size_px=350, up_color='#0000ff'):
+    """
+    The files and the page data (window.__UBI__) of the Ubiquitinomics section of the Compound tab (2026-12-02). For
+    each experiment with sites: `<ubi_dir>/<name>.svg` (_ubi_plot_svg) and `<ubi_dir>/upos/<name>.js`, which calls
+    __uposAdd(image name, [xmin, xmax, ymin, ymax], {gene: [[site, logfc, log10 se], ...]}) when an open row loads it.
+    The name is 12 hex characters of the md5 of the experiment's sites and the render version: a data change renders
+    again, the same data is a cache hit. Not 16: prune_volcanoes.py reads a 16-hex '.svg' name in the page as a
+    volcano of volcanoes_px.
+    :param DataFrame experiments: Px_interface.ubi_experiments rows (uniqueubicontrast, molecule_batch_id, title), in
+        page order
+    :param DataFrame sites: uniqueubicontrast, genes, genes_ptm, logfc, se_coeff, significant (bool)
+    :param str ubi_dir: the folder of the files (interfaces/ubiquitinomics_px)
+    :param str page_dir: the folder of the HTML; the page reads the files relative to it
+    :param int size_px: the image size
+    :param str up_color: the colour of the significant up sites (also the page legend)
+    :return dict: {base, axrect, up, exp: [[image name, title], ...] (the rows of `experiments` with sites),
+        bat: {batch: [exp index, ...]}, genes: the sorted genes of these experiments}
+    """
+    import hashlib, json as _json
+    os.makedirs(os.path.join(ubi_dir, 'upos'), exist_ok=True)
+    cols = ['genes', 'genes_ptm', 'logfc', 'se_coeff', 'significant']
+    by_exp = {k: v for k, v in sites.groupby('uniqueubicontrast')}
+    names, n_new = {}, 0
+    for uc in experiments['uniqueubicontrast'].unique():
+        if uc not in by_exp:
+            continue
+        s = by_exp[uc][cols].sort_values(cols).reset_index(drop=True)
+        h = hashlib.md5(f'u1|{size_px}|{up_color}|{s.to_csv(index=False)}'.encode()).hexdigest()[:12]
+        names[uc] = f'{h}.svg'
+        if os.path.exists(os.path.join(ubi_dir, names[uc])):
+            continue
+        svg, lim = _ubi_plot_svg(s, size_px, up_color=up_color)
+        pos = _json.dumps(_ubi_site_positions(s), allow_nan=False, separators=(',', ':'))
+        with open(os.path.join(ubi_dir, 'upos', f'{h}.js'), 'w', encoding='utf-8') as fh:   # the site file first: an image never lacks its sites
+            fh.write(f'window.__uposAdd && __uposAdd({_json.dumps(names[uc])}, {_json.dumps(lim)}, JSON.parse({_json.dumps(pos)}));\n')
+        with open(os.path.join(ubi_dir, names[uc]), 'w', encoding='utf-8') as fh:
+            fh.write(svg)
+        n_new += 1
+    e = experiments[experiments['uniqueubicontrast'].isin(set(names))].reset_index(drop=True)
+    bat = {}
+    for i, b in enumerate(e['molecule_batch_id'].astype(str)):
+        bat.setdefault(b, []).append(i)
+    genes = sorted({g.strip() for x in sites.loc[sites['uniqueubicontrast'].isin(set(names)), 'genes'].dropna().astype(str)
+                    for g in x.split(';') if g.strip()})
+    print(f'> ubiquitinomics plots: {len(e):,} plots of {len(names):,} experiments, {len(bat):,} batches '
+          f'({n_new:,} rendered, {len(names) - n_new:,} cached) -> {ubi_dir}')
+    return {'base': os.path.relpath(ubi_dir, page_dir).replace(os.sep, '/'), 'axrect': list(_VOLCANO_AXRECT), 'up': up_color,
+            'exp': [[names[u], str(t)] for u, t in zip(e['uniqueubicontrast'], e['title'])], 'bat': bat, 'genes': genes}
 
 
 def recompute_volcanoes(volcano_source, pairs, volcano_dir, *,

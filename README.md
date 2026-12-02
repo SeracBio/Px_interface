@@ -104,15 +104,19 @@ over the VPN) instead of the Dropbox tranche folders. `PX_SOURCE` in the config 
   in the contrast name) and `px_fbx_report` + `px_fbx_glues_report`. `fn.rds_table` streams each table in a
   read-only session with a verified certificate (`RDS_*` keys; the password file is `RDS_CRED_FILE`). A
   contrast that was uploaded two times keeps its newest insert. Since 2026-12, `px_fbx_glues_report` keeps its
-  genes in `target_` and leaves `target` empty, and keeps its batch ids in `molecule_batch_id` (no `srbnumber`).
-  `_glues_report` takes `target_` where `target` is empty and reads `molecule_batch_id` as `srbnumber`. The
+  batch ids in `molecule_batch_id` (no `srbnumber`). On 2026-12-01 it also kept its genes in `target_` and left
+  `target` empty, and one target joined its two genes with `:`. `_glues_report` takes `target_` where `target`
+  is empty, reads a `:` in a target as `;` and reads `molecule_batch_id` as `srbnumber`. The build splits a
+  target at `;` only: with `:`, it looks for one gene with the joined name, and the page shows no volcano. The
   build finds the compound of an experiment from `srbnumber`: without it, the build drops every validation
   experiment of the table. The MS score is `-log10(p) × -logfc` on the
   significant, down-regulated rows of the main table: the formula of the platform's MSSCORE exports. A
   glues contrast gets no formula score; it keeps the score of an older FBX export from the archive, as in
   the last build. The validation MS score (one per target) comes from `px_ms_score_glues`. The plate dates
   come from `PX_DATES`, and from CDD for a new plate (see `PX_DATES_FROM_CDD` below). A build in this mode
-  reads nothing from Dropbox.
+  reads nothing from Dropbox. With config `UBI_REPORT_TABLE` (2026-12-02), `load_new_df` also reads the
+  ubiquitinomics report and the sites of its experiments from `UBI_SITES_TABLE` (`load_rds_ubi`), for the
+  Ubiquitinomics plots of the Compound tab (see "Tabs: Explorer and Compound").
 
 **The association of a gene dot** (y; config `ASSOC_SOURCE: opentarget`, 2026-10-26) is the
 `px_ms_score_glues` value for a validation target, else the value in the RDS `opentarget` table, else 0. The
@@ -172,7 +176,8 @@ Open `vignettes/MS_Interface.ipynb` and run top to bottom.
   `IFACE_DIR` and render. The build writes the volcanoes and the thumbnails next to the HTML.
 - **`IFACE_OVERWRITE = False`** — load the saved inputs and the saved compound panels, and render
   only (fast; skips the heavy combine cells). This path does not write volcanoes or thumbnails, so
-  the output folder must already hold `interfaces/volcanoes_px/` and `interfaces/srb_png/`.
+  the output folder must already hold `interfaces/volcanoes_px/` and `interfaces/srb_png/`. It writes
+  the Ubiquitinomics plots that `interfaces/ubiquitinomics_px/` does not hold yet.
 
 All tunable parameters and data paths live in [`config/config.yaml`](config/config.yaml).
 The notebook writes under `OUTPUT_DIR` (`output`, the same as the CLI default).
@@ -333,6 +338,9 @@ with an `aws s3 sync --delete` of `volcanoes_px/` only. It stops before any dele
 - The `data.js` on S3 or on the box has another size (the published page is not this page).
 
 The bucket keeps a deleted file as an old version for `interface_noncurrent_days` (`aws-vpn/s3.tf`).
+
+The script does not touch `interfaces/ubiquitinomics_px/` (the Ubiquitinomics plots of the Compound tab). Their
+names also carry a hash, so a data change leaves the old files there.
 
 > **CAUTION:** `--apply` deletes files. Run the dry run first, and check the new page before you delete.
 
@@ -569,6 +577,15 @@ The filter area above the table:
 - Click the arrow at the left of a row to show the volcanoes of the compound for the gene on the ticked
   plates. A search bar under the arrow works as in Explorer: the pinned genes show in every open volcano and in
   Explorer.
+- **Ubiquitinomics** (2026-12-02). When the batch of an open row has ubiquitinomics experiments, the row shows a
+  PROTEOMICS bar above the volcanoes and an UBIQUITINOMICS bar under them, with one plot for each experiment
+  against DMSO of the batch. The plots show log2(foldchange) against log10(Standard Error), the shortest time
+  first. The title is the batch and the time point, with ` · Bz` for an experiment with Bz. The blue points are
+  the significant sites that went up. Red points and labels show the sites of the row's gene. Point at one to
+  see its site name, logfc and standard error. Point at a blue point to see its site name. The pinned genes of
+  the search bar show in dark blue. A plot without a site of the row's gene or of a pinned gene shows
+  "no site: …" with the gene names. A row of a batch
+  without ubiquitinomics experiments shows no bar.
 - Point at a Molecule-Batch ID to see the structure of the compound (the same image as in Explorer).
 - To open a compound from Explorer, click-pin it in the compound panel, then click the Compound tab. The
   search then holds the compound and the gene, and their rows are open.
@@ -581,6 +598,16 @@ Next step and Comment always come last. The page builds the significant rows fro
 opens (about 1 s on the full data), so they need no extra download. The tested targets and their report values
 need a build with `IFACE_OVERWRITE: true`, which writes `IFACE_DIR/compound_table.parquet`. A build from an older
 checkpoint prints a note and leaves the report cells empty.
+
+The Ubiquitinomics plots need `PX_SOURCE: rds`, config `UBI_REPORT_TABLE` (`px_ubiquitinomics_glues_report`) and
+`UBI_SITES_TABLE` (`px_ubiquitinomics`), and one build with `IFACE_OVERWRITE: true`. That build writes
+`IFACE_DIR/ubi_experiments.parquet` and `ubi_sites.parquet`, and a build from the checkpoint reads them back.
+An empty `UBI_REPORT_TABLE` gives no section. The report has one row per experiment, batch and time point. When
+an experiment and batch have two rows, the newest insert wins, and the report time point wins over a time in the
+experiment name. Each build writes one SVG and one site-position file (`upos/`) per experiment in
+`interfaces/ubiquitinomics_px/`. The file names carry a hash of the data, so a build renders only the new plots.
+On 2026-12-02, the 35 plots (29 experiments) took 15 s to render, and their files took about 35 MB (34 MB of
+site files). The page loads a site file only when a row shows its plot. The gene search also lists the genes that only the ubiquitinomics plots hold.
 
 The browser does not send the part after `#` to the server, so the link needs no server change.
 It also works on the Dropbox copy (`Serac_Px_interface.html#Plate=…`). A changed link in an open tab

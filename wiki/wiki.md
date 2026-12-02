@@ -3,22 +3,47 @@ _Durable, aggregate memory of this repo — read at session start. Aggregate onl
 
 ## Where we are now
 - **Focus:** building the per-gene 3D Px interface (`Serac_Px_interface.html`) via `fn.plot_3d_interface`.
-- **Ubiquitinomics in the interface (2026-12-01, STE; user request): design decided, building not started.** User
-  decisions: Compound tab only; in an open row, a Ubiquitinomics section under the proteomics volcanoes;
-  compound-against-DMSO experiments only, every time point, shortest first (user mock-up title: batch + time); labels
-  only on the sites of the row's gene, the other site names on hover; a gene search in the plots as for the proteomics
-  volcanoes (`gpos` method). Open: (a) start now with the experiment names (my recommendation: mark "batch unknown" /
-  "time unknown") or wait for `px_ubiquitinomics_report`; (b) the 15 Bz experiments (9 against DMSO with Bz, 6 against
-  DMSO without) in or out. Plan: (1) loader + checkpoint; (2) one cached volcano per experiment + a per-experiment
-  site-position file that the page loads on demand; (3) the Compound tab section; (4) tests, docs, headless check, dev.
-  Table format, gene names, how to query, name counts: see "Px database: the ubiquitinomics table".
-  Notebook `vignettes/MS_Interface.ipynb`: apply waits until the user saves and closes it. The scratch copy holds cell
-  `49067db7` = one experiment (EXPERIMENT, TARGET in red; tested: 27,214 sites, 482 significant up, 7 target sites;
-  the 482 black labels overlap, top-N labels offered) and cell `532e871c` = the `px_ubiquitinomics_report` check (it
-  stops with UndefinedTable until the table exists). Cell `eefcf55c` is the user's own query cell. The first version of
-  `49067db7` (TARGET only: the 4 experiments where the gene has the most significant up sites) is in the session
-  scratchpad (`ubi_cell.py`, not durable). The live notebook has had no outputs since the user's VS Code save at
-  08:30:55; `nb_edit.py checkout` writes only the scratch copy (checked), so the tools did not clear them.
+- **`px_fbx_glues_report` reloaded on 2026-12-02 (STE; aggregates only; scratchpad `glues_*.py`, not durable).**
+  Now 192 rows (ids 1-192), one per experiment, 29 molecules, 35 batch ids. `target_` is gone and `target` is filled
+  in every row: 174 rows name one gene, 18 rows name two (2 batch ids, 2 molecules). Each status is one word per row
+  (YES / NO), never ';'. `_glues_report` still fits: its `target_` step does nothing now, and all 192 batch ids have
+  the full form. **Two-gene rows: no change (user proposal 2026-12-02: one row per gene).** The build keeps one
+  report row per experiment (`load_rds_fbx` newest insert, `combine_datasets` `rep_fbx`, `get_iface` `rep`) and
+  splits `target` at ';' at each use (`volcano_colour`, `validation_target_rows`, `tested_target_pairs`,
+  `validation_experiment_scores`). One row per gene, in the table or in the loader, keeps one gene per experiment:
+  on this table the Compound tab drops from 37 to 35 (batch, gene) rows. A row per gene helps only when a status
+  differs between the genes of a row; no row has that.
+  **Cause of "no volcano of this compound for this gene" on a two-gene row (user report, build of 2026-12-01):**
+  the `target_` of that batch joined its two genes with ':', not ';'. The build splits at ';' only, so the Compound
+  tab row had one gene with the joined name, which no experiment measures: no panel row (`ctBuild` finds `r.t` by
+  batch + gene), so no volcano. It was 1 of the 30 rows; the other 29 had a panel row. The 2026-12-02 table writes
+  that batch with ';'. Both genes of all 18 two-gene rows are measured alone (36 of 36); 4 of the 18 experiments
+  are in the PX_DATES scope and on a validation plate (2 per batch). **Guard added (user decision 2026-12-02):**
+  `_glues_report` reads ':' as ';' (a gene symbol has neither); docstrings + README updated; new
+  `test_glues_report_colon_separator` (fails without the guard); 166 tests OK. The 2026-12-02 table has no ':',
+  so the guard changes nothing in the current build.
+  **Removed:** the 38 molecules without a target on 2026-12-01. Their 79 old validation experiments left
+  px_fbx_glues and px_fbx_glues_report; 7 are in the main FBX tables, 72 are in no table and not in the archive
+  (77 of the 79 have a PX_DATES date). A build with `IFACE_OVERWRITE: true` loses them, also the KO volcano of the
+  row of the 2026-12-01 question (its KO experiment is in no table now). **New:** 120 experiments that the old
+  exports do not hold (not renames: 0 shared (batch, plate) pairs); 88 have no PX_DATES date (the build skips them
+  unless the CDD dates add them); 22 have no plate in the name. Of the 72 experiments in both, 65 name the same
+  genes as the old exports. Open (user): is the removal intended (table owner)? To keep the 72 from the Dropbox
+  exports, `build_px_archive` is a possible path (not checked; CAUTION: it rewrites PX_DATES and the archive files).
+- **Ubiquitinomics in the interface (2026-12-01, STE; user request): built 2026-12-02; 178 tests OK; headless check
+  OK on the synthetic page; NOT published, NOT committed.** User decisions: Compound tab only; in an open row, an
+  UBIQUITINOMICS bar and a row of plots under the proteomics volcanoes, and a PROTEOMICS bar over the volcanoes (user
+  picture 2026-12-02); compound-against-DMSO experiments, every time point, shortest first; title = batch + time;
+  labels only on the sites of the row's gene (red), the other site names on hover; the gene search as for the
+  proteomics volcanoes; axes logfc against log10(se_coeff). Decisions of 2026-12-02: (b) show the 2 Bz experiments,
+  with " · Bz" in the title; the report time ('15min') wins over the `_60` in their names. The bars and the section
+  show only when the batch of the row has plots; a row of another batch shows as before. Open for the user and the
+  table owner: the Bz time conflict (cell `eefcf55c` lists the rows for the owner). Next: a dev publish after the
+  user's go (it needs one build with IFACE_OVERWRITE true). Code, files and counts: see "Px database: the
+  ubiquitinomics tables" -> "In the interface". Notebook `vignettes/MS_Interface.ipynb` (applied 2026-12-02; the
+  other cells kept their outputs): `eefcf55c` = the report rows whose experiment name holds a time point (the Bz
+  conflict); `532e871c` = the report check (`px_ubiquitinomics_glues_report`, the first ROWS rows); `49067db7` = one
+  experiment plot (the user's version, not changed).
 - **Validation plates and targets lost from the dev build of 2026-12-01 06:11 — fixed, rebuilt on dev 07:01, NOT promoted (STE; user
   report "I don't see the validated targets / the KO plates and MLN").** Cause: the new `px_fbx_glues_report` (the
   validation report sheet) has no `srbnumber`; its batch ids are in `molecule_batch_id`. `DATA.uc2compound` reads
@@ -40,7 +65,7 @@ _Durable, aggregate memory of this repo — read at session start. Aggregate onl
   151 experiments of the table; `target_` names one for 74. Lost: 77 experiments of 38 molecules (all the molecules
   without a target); 6 of the other 74 name other genes than the exports. Why such a row shows a KO volcano but no
   KO_1 / KO_2 tick: see "How to read a Compound tab row" under Interface conventions.
-  Open: ask the table owner to restore the targets; or (user decision needed) take the export target as a fallback.
+  2026-12-02: the reloaded table holds none of these 38 molecules (see the first item).
 - **Compound tab v2, step 1 (2026-12-01, STE; user request): built and tested, NOT published.** Final user
   decision: keep one row per (Molecule-Batch ID, gene) (a per-molecule table was "very difficult"); add the report
   columns WT, KO_1, KO_2, BIND_1, BIND_2, UBI, SHARED, Next step, Comment; a status is ✓ if any row of the batch
@@ -910,7 +935,8 @@ data shares the namespace); no real PNGs so thumbnails are RDKit-rendered from `
   the KO and WT report rows of its batch are in RDS with WT / KO_1 / KO_2 = YES and an empty `target_`; the KO
   measurements are in `px_fbx_glues` (about 8,100 genes, the gene included); the local archive has none. The old
   Dropbox export of 2026-10-06 names two target genes for both experiments, so the table lost them (part of the
-  77 experiments in "Where we are now"). The `rds` build does not read the Dropbox validation exports. Two first
+  77 experiments in "Where we are now"; on 2026-12-02 the table holds none of its experiments). The `rds` build
+  does not read the Dropbox validation exports. Two first
   readings that were wrong: the validation plates come from RDS, not from Dropbox; the primary hit is on a
   primary-screen plate, not on a plate of the validation set.
 - **gene research** is sourced from `config.GENE_RESEARCH` (whole-genome ~10K-gene JSON) and
@@ -1212,19 +1238,55 @@ and a *merged* cluster means either a <55px (tight, good) gap or an overlap (loo
   a short laptop window — that's exactly how the fixed-aspect regression slipped through (looked fine at
   1900×1000, broke at 1920×800). Also fire a `resize` event ~0.6s after load so the CSS-boxed plot re-fits.
 
-## Px database: the ubiquitinomics table (2026-12-01, STE; aggregates only)
-- **Tables.** Only `px_ubiquitinomics`. `px_ubiquitinomics_report` (molecule, molecule_batch_id, timepoint,
-  concentration, experiment, target, info, source; from the user's table picture) is not in the database yet: no
-  schema that the login can see has it. Notebook cell `532e871c` shows it when it exists.
-- **Size.** 5,131,281 rows; 147 experiments in `uniqueubicontrast` (the old column name `uniquecontrast` is gone);
-  median 32,463 sites per experiment, max 74,542. Significant up sites (significant and logfc >= 0) per experiment:
-  median 15, max 557. Rows repeat (one per precursor): use `SELECT DISTINCT` for a plot.
+## Px database: the ubiquitinomics tables (2026-12-01, updated 2026-12-02; STE; aggregates only)
+- **Tables (2026-12-02).** `px_ubiquitinomics` = the sites; reloaded on 2026-12-02 with only the 29 experiments of
+  the report. `px_ubiquitinomics_backup` = the table of 2026-12-01 (147 experiments; it holds the 29).
+  `px_ubiquitinomics_glues_report` = the report (see below); the name `px_ubiquitinomics_report` was wrong.
+- **Size (2026-12-02).** 1,078,016 rows; 29 experiments in `uniqueubicontrast` (the old column name `uniquecontrast`
+  is gone); median 28,577 sites per experiment, max 40,102; 56,537 distinct sites over the 29. Significant up sites
+  (significant and logfc >= 0) per experiment: median 9, max 547, 1 experiment with 0; significant up + down: median
+  15, max 1,157. Rows repeat (one per precursor): use `SELECT DISTINCT` for a plot. The backup (2026-12-01):
+  5,131,281 rows, median 32,463 sites, max 74,542, significant up median 15, max 557.
+- **The report `px_ubiquitinomics_glues_report` (2026-12-02).** Columns id, uniqueubicontrast, molecule,
+  molecule_batch_id, timepoint, concentration, experiment, target, info, source; only experiment and info are
+  nullable, and both are empty. 35 rows, 29 experiments (one per molecule), 35 batch ids (full form). It joins
+  `px_ubiquitinomics` on `uniqueubicontrast` (29 of 29). `timepoint` = '15min' and `concentration` = '10uM' in all
+  rows; `source` has one value. `target`: 33 rows name one gene, 2 rows two genes (';'); no ':'. 6 experiments have 2
+  rows (the same target, two batch ids of the molecule); one of the two is a Compound tab batch, the other is in no
+  Compound tab row. 9 experiments name a batch, and it is the Compound tab batch (9 of 9). The 2 Bz experiments have
+  `_60` in the name but '15min' in `timepoint` (open: which is right).
+- **Coverage of the Compound tab (build of 2026-12-02 15:06).** All 31 rows (29 batches) have exactly one experiment,
+  and the report targets are the row genes (31 of 31). 25 rows have a site of their gene in the experiment (median
+  5 sites, max 48); 19 have a significant up site (median 1, max 20).
+- **In the interface (2026-12-02).** Config `UBI_REPORT_TABLE` (`px_ubiquitinomics_glues_report`; empty = no section)
+  and `UBI_SITES_TABLE` (`px_ubiquitinomics`). `load_new_df` (rds) calls `DATA.load_rds_ubi`: the report (SELECT *)
+  and the DISTINCT sites of the report experiments (`significant` read as lower-case 'true'). `px.ubi_experiments`:
+  one plot per (experiment, batch), the newest insert (highest id) wins; order = batch, then minutes ('h' x 60), then
+  experiment; title = '<batch> · <timepoint>', + ' · Bz' when the condition part of the name has a `Bz` token.
+  Checkpoint: `IFACE_DIR/ubi_experiments.parquet` + `ubi_sites.parquet` (written with IFACE_OVERWRITE true; read back
+  when `UBI_REPORT_TABLE` is set; an older checkpoint prints a note and gives no section). Render:
+  `fn.write_ubi_plots` -> `interfaces/ubiquitinomics_px/<h>.svg` + `upos/<h>.js`, h = 12 hex of md5('u1|size|colour|
+  sorted sites csv'); an existing file is a cache hit. A sibling folder and 12 hex, not 16: `prune_volcanoes.py`
+  reads a 16-hex '.svg' name as a volcano and deletes the unused SVGs under `volcanoes_px/` (subfolders too); it does
+  not touch `ubiquitinomics_px/`, so old files stay there after a data change. `_ubi_plot_svg`: all sites grey
+  (raster, no hover); significant up (significant and logfc >= 0) blue vector points with a `<title>` (genes_ptm);
+  limits = data range + 5%; axes rect `_VOLCANO_AXRECT`. `_ubi_site_positions`: {gene: [[site, logfc, log10 se]]}
+  per gene of `genes`; `_ubi_site_label` keeps the `<gene>_` parts of genes_ptm, once each. Page: `window.__UBI__`
+  {base, axrect, up, exp, bat, genes}; JS `ubiHtml` (the section of a row), `placeUbi` (an overlay per plot: the
+  row gene red with labels and a hover of site, logfc and SE; the pinned genes #1D3557; "no site: ..." for a gene
+  without sites), `loadUpos` / `__uposAdd` (the site file of a plot loads when a row shows it). The genes that only
+  the ubiquitinomics plots hold go into the gene-search index (VPOS); a proteomics volcano shows "not measured" for
+  them. Real data (2026-12-02): 35 plots, 29 experiments (29 file pairs: two batches of one experiment share them);
+  titles 33 '15min' + 2 '15min · Bz'; render 15 s; 35 MB (SVG 1.6 MB, site files 34 MB, median 1.17 MB each).
+  Tests: `TestUbiExperiments`, `TestUbiPlots`, `TestRdsUbi`, `TestUbiCheckpoint`, `TestUbiSection`
+  (tests/test_px_interface.py). No PNG save icon on these plots yet.
 - **Columns.** `contrast` = '<condition> - <reference>'. `condition` = the molecule, sometimes with batch, time point
   and Bz (`<MOL>`, `<MOL>-002`, `<MOL>-001_60_Bz`, `DMSO_60`). `genes` = gene names (';'). `genes_ptm` = gene + site
   (e.g. HERC2_K3716). `pg` = the modified peptide (UniMod:121 = the GG remnant of ubiquitin, UniMod:35 = oxidation),
   not the protein group. `pg_original` = the protein group (UniProt accessions, ';'). `logfc`, `se_coeff` = text, but
-  all are plain numbers; se_coeff > 0. `significant` = 'True' / 'False' text (4 NULL). `testing_class` = complete /
-  incomplete / DMSO_imputed.
+  all are plain numbers; se_coeff > 0. `significant` = 'true' / 'false' text in lower case (4 NULL in the backup;
+  correction 2026-12-02: not 'True' / 'False'). In SQL use `lower(significant) = 'true'`: `significant = 'True'`
+  finds no row. pandas reads both forms as bool. `testing_class` = complete / incomplete / DMSO_imputed.
 - **Gene names (`genes`).** 10,703 distinct values; 91 rows have none. ';' separates names, never ':'. 1,628,312
   rows (32%; 4,996 values) hold 2 to 29 names, with no empty part. 97.6% of these rows repeat one gene (4,730
   values, e.g. PCM1;PCM1); 2.4% name different genes (266 values, e.g. HSPA1A;HSPA1B, CALM1;CALM2;CALM3), and 168 of
@@ -1237,7 +1299,9 @@ and a *merged* cluster means either a <55px (tight, good) gap or an overlap (loo
   batches: `condition LIKE '<MOL>%'`; `condition = '<MOL>'` misses its batch experiments (`<MOL>-002`). Login:
   `fn.rds_query(sql, params.RDS_HOST, params.RDS_DATABASE, params.RDS_CRED_FILE, params.RDS_CA_BUNDLE)`; never a
   user, host or password in a cell.
-- **Experiment names** (masked shapes, counts only). 139 of 147 are compound against DMSO (88 molecules: 77 in the
+- **Experiment names (2026-12-02)** (masked shapes, counts only). All 29 are compound against DMSO, one per molecule:
+  `<MOL> - DMSO` 20, `<MOL>-001 - DMSO` 7, `<MOL>-001_60_Bz - DMSO_60` 2. The counts below are for the backup.
+- **Experiment names of the backup (2026-12-01)** (masked shapes, counts only). 139 of 147 are compound against DMSO (88 molecules: 77 in the
   interface panel, 51 in px_fbx_glues_report); the other 8 are not (the ones seen are DMSO controls). Contrast shapes:
   `<MOL> - DMSO` 60, `<MOL>-001 - DMSO` 38, `<MOL>-001_60 - DMSO_60` 11, `<MOL>-001_60_Bz - DMSO_60_Bz` 9,
   `<MOL>-001_60_Bz - DMSO_60` 6. Batch in the name: 79; time point: 39 (10: 5, 30: 5, 60: 28, 180: 1); concentration:
@@ -2217,9 +2281,9 @@ and a *merged* cluster means either a <55px (tight, good) gap or an overlap (loo
   done on the cluster (`~/.px_db_password`, `~/.aws`, `aws`, `terraform`, `boto3`, the research JSON).
   **Tables (`public`):** `px_fbx_measure` (54.8M rows, 14 GB; numbers as `varchar`, all parse; `significant`
   '0'/'1') = FBX_MEASURE; `px_fbx_report` (6,486 rows; no `target`) = FBX_REPORT; `px_fbx_glues` (no `plate`)
-  + `px_fbx_glues_report` (has `target`, 151 contrasts) = the VALIDATION_DIR exports; `px_fbx_msscore` only the
+  + `px_fbx_glues_report` (has `target`; 151 contrasts on 2026-12-01, 192 on 2026-12-02) = the VALIDATION_DIR exports; `px_fbx_msscore` only the
   20 plates of 2026-10-06. Not for the interface (2026-12-01: `px_ubiquitinomics` now planned for the Compound tab,
-  see "Px database: the ubiquitinomics table"): `px_ip`, `px_ubiquitinomics`, `opentarget`, `maintable`,
+  see "Px database: the ubiquitinomics tables"): `px_ip`, `px_ubiquitinomics`, `opentarget`, `maintable`,
   `px_ms_score_glues` (40 rows: per-target scores of the validation, like the skipped Dropbox per-target MSSCORE;
   `pg_class.reltuples` showed 0 because the table was never analysed — use `count(*)` for small tables). `px_fbx_measure_284busy` is **malformed** (no column holds a contrast, no numeric
   `logfc`; its contrasts do not match `px_fbx_report_284busy`); its plates are not in the interface.
@@ -2470,3 +2534,35 @@ and a *merged* cluster means either a <55px (tight, good) gap or an overlap (loo
   counts. The ubiquitinomics item of "Where we are now" now holds only decisions, open points, plan and notebook state.
   Scratchpad checks: `ubi_check*.py`, `ubi_names.py`, `ubi_ambiguity.py`, `multi_gene_check.py`, `multi_gene_pg.py`,
   `user_query_check*.py`.
+- 2026-12-02 — **px_fbx_glues_report reloaded; two-gene rows stay as they are (STE; user proposal; aggregates only).**
+  The user proposed one row per gene. The checks show that the build already splits `target` at ';', and that one
+  row per gene would lose 2 of 37 Compound tab rows. The table changed: `target` filled, `target_` gone, the 38
+  molecules without a target removed (72 experiments in no table). See "Where we are now". No code change.
+  Scratchpad checks: `glues_multi_gene2.py`, `glues_coverage.py`, `glues_rename_check.py`, `glues_gone_main.py`,
+  `glues_user_row*.py`, `target_loss_check2.py`.
+- 2026-12-02 — **Cause of the "no volcano" two-gene row (STE; user report; no names).** The 2026-12-01 target of that
+  batch used ':' between its two genes, so the build made one gene with the joined name. Today's table uses ';'.
+  See "Where we are now". Scratchpad checks: `glues_pg_names.py`, `ct_panel_match.py`, `ct_bad_row*.py`,
+  `two_gene_scope.py`.
+- 2026-12-02 — **':' guard in `_glues_report` (STE; user decision).** A ':' in a px_fbx_glues_report target reads
+  as ';'. Changed: Px_interface.py (`_glues_report` + docstring, `load_rds_fbx` docstring), README (`rds` source),
+  new test `test_glues_report_colon_separator` (negative check: it fails with the old function). 166 tests OK.
+  Not committed.
+- 2026-12-02 — **Ubiquitinomics report table found (STE; user request; aggregates only).** The report is
+  `px_ubiquitinomics_glues_report`; `px_ubiquitinomics` now holds only its 29 experiments (the old 147 are in
+  `px_ubiquitinomics_backup`). It covers all 31 Compound tab rows, one experiment each, all '15min'. Open point (a)
+  closed; (b) and the Bz time stay open. Correction: `significant` is 'true' / 'false' in lower case. See "Where we
+  are now" and "Px database: the ubiquitinomics tables". No code change. Scratchpad checks: `ubi_glues_schema.py`,
+  `ubi_glues_counts*.py`, `ubi_sig*.py`, `ubi_glues_ct.py`.
+- 2026-12-02 — **Ubiquitinomics plots in the Compound tab built (STE; user go "please go ahead with
+  implementation"; aggregates only).** User decisions: show the 2 Bz experiments (" · Bz" in the title); the report
+  time wins over the `_60` in their names; cell `eefcf55c` lists the conflict rows for the table owner. Changed:
+  Px_interface.py (`ubi_experiments`, `DATA.load_rds_ubi`, `load_new_df`, `get_iface` checkpoint, `build_interface`),
+  functions.py (`write_ubi_plots`, `_ubi_plot_svg`, `_ubi_site_positions`, `_ubi_site_label`, `plot_3d_interface`
+  args, CSS, JS `ubiHtml` / `placeUbi` / `loadUpos`, `ctDetailHtml`), config (`UBI_REPORT_TABLE`, `UBI_SITES_TABLE`),
+  README (rds source, Compound tab, Notebook, prune), tests (178 OK). Headless check of a synthetic page (fake ids):
+  the two bars, time order, the Bz title, red sites, pins, "no site", no bar for a batch without plots, no console
+  error. The scratch copy `vignettes/MS_Interface.claude.ipynb` was in commit e018f2b, so its delete after the apply
+  shows as "D" in git status. Not published, not committed. See "Where we are now" and "Px database: the
+  ubiquitinomics tables". Scratchpad: `ubi_page_build.py`, `ubi_page_check.py`, `ubi_other_check.py`, `cdp.py`,
+  `ubi_real_render.py`.

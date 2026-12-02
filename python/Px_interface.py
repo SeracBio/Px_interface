@@ -69,9 +69,11 @@ def _with_plate(df, kind):
 def _glues_report(df):
     """px_fbx_glues_report with the columns of the other REPORT tables. Since 2026-12 the table holds the validation
     report sheet: the genes are in `target_` when `target` is empty (user decision 2026-12-01), and the batch id is in
-    `molecule_batch_id`, not in `srbnumber`. The build finds the compound of an experiment from `srbnumber`."""
+    `molecule_batch_id`, not in `srbnumber`. The build finds the compound of an experiment from `srbnumber`. The build
+    splits a target at ';' only, so a ':' between two genes reads as ';' (user decision 2026-12-02)."""
     if 'target_' in df:
         df = df.assign(target=df['target'].fillna(df['target_'])).drop(columns='target_')
+    df = df.assign(target=df['target'].replace(':', ';', regex=True))
     return df if 'srbnumber' in df else df.rename(columns={'molecule_batch_id': 'srbnumber'})
 
 def volcano_colour(meas, report, measure, thr=0.05):
@@ -147,6 +149,25 @@ def tested_target_pairs(report, mbid_of):
     return (t[t['gene'].ne('') & t['molecule_batch_id'].notna()]
             .groupby(['molecule_batch_id', 'gene'], as_index=False).agg(agg)
             .sort_values(['molecule_batch_id', 'gene']).reset_index(drop=True))
+
+def ubi_experiments(report, names):
+    """
+    The plots of the Ubiquitinomics section of the Compound tab (user decisions 2026-12-01 / 12-02): one per
+    (experiment, Molecule-Batch ID) of the ubiquitinomics report, newest insert first, in page order: the batch,
+    then the shortest time first. The title is the batch and the report time point; ' · Bz' follows when the
+    experiment name has Bz after the compound (compound with Bz; shown, user decision 2026-12-02). The time is the
+    report's also where the name holds another one (user decision 2026-12-02: the report wins).
+    param df report: the report table (id, uniqueubicontrast, molecule_batch_id, timepoint as text, e.g. '15min')
+    param Series names: uniqueubicontrast -> experiment name '<condition> - <reference>' (the `contrast` column)
+    return df: uniqueubicontrast, molecule_batch_id, timepoint, minutes (h -> x 60; NaN without a number), title
+    """
+    r = report.sort_values('id').drop_duplicates(['uniqueubicontrast', 'molecule_batch_id'], keep='last')
+    t = r['timepoint'].astype(str).str.extract(r'(\d+(?:\.\d+)?)\s*(h)?', flags=re.I)
+    bz = r['uniqueubicontrast'].map(names).astype(str).str.split(' - ').str[0].str.contains(r'(?:^|_)Bz(?:_|$)')
+    return (r.assign(minutes=t[0].astype(float) * np.where(t[1].notna(), 60, 1),
+                     title=r['molecule_batch_id'].astype(str) + ' · ' + r['timepoint'].astype(str) + np.where(bz, ' · Bz', ''))
+             .sort_values(['molecule_batch_id', 'minutes', 'uniqueubicontrast'])
+             [['uniqueubicontrast', 'molecule_batch_id', 'timepoint', 'minutes', 'title']].reset_index(drop=True))
 
 def gene_ms_score(mscore, val_ms):
     """
@@ -400,6 +421,8 @@ class DATA():
         self.VAL_ASSOC = None
         self.OT_ASSOC = None
         self.CDD_DATES = {}   # rds mode: {uniquecontrast: 'YYYY-MM-DD'} that CDD dated (load_rds_fbx)
+        self.UBI_EXPERIMENTS = None   # rds mode with UBI_REPORT_TABLE: the Ubiquitinomics plots (load_rds_ubi)
+        self.UBI_SITES = None         # their sites
 
     def load_chemical_lib_df(self, params):
         """
@@ -511,11 +534,14 @@ class DATA():
         -Load the per-gene SAR R2 table and build the uniquecontrast -> compound map.
         -With config ASSOC_SOURCE 'opentarget', read the RDS opentarget table into OT_ASSOC (gene -> association
          score, newest insert) for the y-axis (gene_association); else OT_ASSOC stays None (OT_CACHE).
+        -With PX_SOURCE 'rds' and config UBI_REPORT_TABLE, read the ubiquitinomics plots of the Compound tab (load_rds_ubi).
         param class params: the params class
         return None:
         """
         if getattr(params, 'PX_SOURCE', 'dropbox') == 'rds':
             self.load_rds_fbx(params)
+            if getattr(params, 'UBI_REPORT_TABLE', None):
+                self.load_rds_ubi(params)
         else:
             self.load_dropbox_fbx(params)
         self.target2R2_df = pd.read_csv(params.GENE_SAR_OUT).rename(columns={'gene': 'genes'})
@@ -601,8 +627,9 @@ class DATA():
          exports: the plate sits in the contrast name) and px_fbx_report + px_fbx_glues_report. A contrast that
          was uploaded two times keeps its newest insert (highest id). On a contrast in both a main and a glues
          table, the glues copy wins: a validation export counts as the newer one, as in the tranche folders.
-         px_fbx_glues_report (2026-12) holds its genes in `target_` (`target` empty) and its batch ids in
-         `molecule_batch_id` (no `srbnumber`): _glues_report gives it the columns of the other REPORT tables.
+         px_fbx_glues_report (2026-12) holds its batch ids in `molecule_batch_id` (no `srbnumber`), and on 2026-12-01
+         it held its genes in `target_` (`target` empty): _glues_report gives it the columns of the other REPORT
+         tables, and reads a ':' between two genes as ';'.
         -Keep the FBX experiments that PX_DATES dates (the database has no date yet), then add the PX_ARCHIVE_DIR
          rows: the Dropbox rows of the experiments that the database lacks. On a contrast in both, the database wins.
         -With PX_DATES_FROM_CDD (absent = false), also keep a database experiment that PX_DATES does not date, when
@@ -660,6 +687,33 @@ class DATA():
         self.VAL_MSSCORE, self.VAL_ASSOC = val['msscore'], val['associationscore']
         self.FBX_TRANCHES, self.VAL_TRANCHES, self.TRANCHE_CSVS = [], [], {}
 
+    def load_rds_ubi(self, params):
+        """
+        -Read the ubiquitinomics report (config UBI_REPORT_TABLE; 2026-12-02: px_ubiquitinomics_glues_report, one row
+         per experiment and Molecule-Batch ID, with its time point) and the sites of its experiments (config
+         UBI_SITES_TABLE: px_ubiquitinomics), for the Ubiquitinomics section of the Compound tab (user decisions
+         2026-12-01 / 12-02). The sites table holds one row per precursor: the build keeps one row per distinct
+         (experiment, genes, genes_ptm, logfc, se_coeff, significant), as the user's plot. `significant` is the text
+         'true' / 'false' (lower case on 2026-12-02).
+        -UBI_EXPERIMENTS = ubi_experiments of the report; UBI_SITES = uniqueubicontrast, genes, genes_ptm, logfc,
+         se_coeff, significant (bool).
+        param class params: PARAMS instance (RDS_HOST, RDS_DATABASE, RDS_CRED_FILE, RDS_CA_BUNDLE, UBI_REPORT_TABLE,
+                            UBI_SITES_TABLE)
+        return None:
+        """
+        from psycopg2 import sql
+        con = dict(host=params.RDS_HOST, database=params.RDS_DATABASE, cred_file=params.RDS_CRED_FILE, ca_bundle=params.RDS_CA_BUNDLE)
+        report = fn.rds_table(params.UBI_REPORT_TABLE, **con)
+        sites = fn.rds_query(sql.SQL('SELECT DISTINCT uniqueubicontrast, contrast, genes, genes_ptm, logfc, se_coeff, significant '
+                                     'FROM public.{} WHERE uniqueubicontrast IN (SELECT uniqueubicontrast FROM public.{})')
+                             .format(sql.Identifier(params.UBI_SITES_TABLE), sql.Identifier(params.UBI_REPORT_TABLE)), **con)
+        self.UBI_EXPERIMENTS = ubi_experiments(report, sites.drop_duplicates('uniqueubicontrast')
+                                                            .set_index('uniqueubicontrast')['contrast'])
+        self.UBI_SITES = (sites.drop(columns='contrast')
+                          .assign(significant=sites['significant'].astype(str).str.lower().eq('true')).reset_index(drop=True))
+        print(f'> ubiquitinomics: {len(self.UBI_EXPERIMENTS):,} plots ({self.UBI_EXPERIMENTS["uniqueubicontrast"].nunique():,} '
+              f'experiments, {self.UBI_EXPERIMENTS["molecule_batch_id"].nunique():,} batches) | {len(self.UBI_SITES):,} sites')
+
     def get_contaminants_and_controls(self,params):
         ## local params:
         self.control_compounds = params.CONTROLS
@@ -688,6 +742,8 @@ class OUTPUT():
         self.compounds_df = None
         self.meas = None
         self.compound_table = None   # Compound tab rows (molecule_batch_id, gene, compound)
+        self.ubi_experiments = None  # Compound tab Ubiquitinomics plots (ubi_experiments); None -> no section
+        self.ubi_sites = None        # their sites
 
     def combine_datasets(self, data, params):
         """
@@ -871,8 +927,11 @@ class OUTPUT():
         Build (or load) the four render inputs — iface_df / compounds_df / meas / plate2date — from
         the combined tables + OpenTargets + SAR R2 + pharma/BMS gene lists. IFACE_OVERWRITE builds +
         saves to IFACE_DIR; else loads them back and frees the heavy upstream frames.
-        param class data: DATA instance (df_raw, serac_df, target2R2_df)
-        param class params: PARAMS instance (OT_CACHE, PHARMA_PATENT_CSV, BMS_GENES, PHARMA_R2_CUTOFF, IFACE_DIR, IFACE_OVERWRITE)
+        The Ubiquitinomics plots of the Compound tab (data.UBI_EXPERIMENTS / UBI_SITES, when load_rds_ubi read them)
+        go to IFACE_DIR too (ubi_experiments / ubi_sites.parquet); a load reads them back when UBI_REPORT_TABLE is set.
+        param class data: DATA instance (df_raw, serac_df, target2R2_df, UBI_EXPERIMENTS, UBI_SITES)
+        param class params: PARAMS instance (OT_CACHE, PHARMA_PATENT_CSV, BMS_GENES, PHARMA_R2_CUTOFF, IFACE_DIR, IFACE_OVERWRITE,
+                            UBI_REPORT_TABLE)
         return None:
         """
         ## save or load interface data
@@ -881,6 +940,7 @@ class OUTPUT():
         ##   free the heavy upstream frames, so you can skip the combine + build cells (10-15, 21) and run
         ##   only: config + the small param cells (contaminants / targets / research) + this + the render.
         _IFACE_KEYS = ['iface_df', 'compounds_df', 'meas', 'compound_table', 'plate2date']
+        _ubi_paths = [os.path.join(params.IFACE_DIR, f'ubi_{k}.parquet') for k in ('experiments', 'sites')]
 
         if params.IFACE_OVERWRITE:
             DROP_PLATES = ['Plate12', 'Plate15', 'Plate23']
@@ -1128,7 +1188,13 @@ class OUTPUT():
             with open(os.path.join(params.IFACE_DIR, 'plate2date.json'), 'w') as _fh:
                 json.dump(self.plate2date, _fh)
             self.iface_df, self.compounds_df, self.meas, self.compound_table = iface_df, compounds_df, meas, compound_table
-            print(f'> saved interface inputs -> {params.IFACE_DIR}/ ({", ".join(_IFACE_KEYS)})')
+            # the Ubiquitinomics plots of the Compound tab (load_rds_ubi), when read
+            self.ubi_experiments, self.ubi_sites = data.UBI_EXPERIMENTS, data.UBI_SITES
+            if self.ubi_experiments is not None:
+                for _df, _p in zip((self.ubi_experiments, self.ubi_sites), _ubi_paths):
+                    _df.to_parquet(_p)
+            print(f'> saved interface inputs -> {params.IFACE_DIR}/ ({", ".join(_IFACE_KEYS)}'
+                  f'{", ubi_experiments, ubi_sites" if self.ubi_experiments is not None else ""})')
             # free df_raw now (FBX_* + MS were freed at the end of combine) — absorbed into the render
             # inputs and unused past here. self.measure/mscore/report were already freed above once their
             # derivations finished (optionally exported first via EXPORT_COMBINED). Opt-in via FREE_UPSTREAM
@@ -1154,8 +1220,14 @@ class OUTPUT():
                       'Comment cells of the Compound tab stay empty until a build with IFACE_OVERWRITE=true')
             with open(os.path.join(params.IFACE_DIR, 'plate2date.json')) as _fh:
                 self.plate2date = json.load(_fh)
+            if getattr(params, 'UBI_REPORT_TABLE', None) and all(os.path.exists(p) for p in _ubi_paths):
+                self.ubi_experiments, self.ubi_sites = (pd.read_parquet(p) for p in _ubi_paths)
+            elif getattr(params, 'UBI_REPORT_TABLE', None):
+                print('> no ubi_experiments.parquet (a checkpoint from before 2026-12-02): the Compound tab has no '
+                      'Ubiquitinomics section until a build with IFACE_OVERWRITE=true')
             print(f'> loaded interface inputs from {params.IFACE_DIR}/ | iface_df {self.iface_df.shape}, '
-                f'compounds_df {self.compounds_df.shape}, meas {self.meas.shape}, {len(self.plate2date)} plate dates')
+                f'compounds_df {self.compounds_df.shape}, meas {self.meas.shape}, {len(self.plate2date)} plate dates'
+                + (f', {len(self.ubi_experiments)} ubiquitinomics plots' if self.ubi_experiments is not None else ''))
             # free the heavy upstream frames (absorbed into the loaded inputs); render needs only the four
             for _obj, _attrs in ((data, ['df_raw', 'MS', 'FBX_MEASURE', 'FBX_MSSCORE', 'FBX_REPORT']),
                                  (self, ['measure', 'mscore', 'report'])):
@@ -1261,6 +1333,8 @@ class OUTPUT():
             z_fit_pad=getattr(params, 'Z_FIT_PAD', 0.05),  # MS axis top = the highest shown gene + this part of the span (config Z_FIT_PAD)
             dev_path=re.sub(r'^https?://[^/]+', '', getattr(params, 'PUBLISH_DEV_URL', '') or '') or None,  # DEV tag under this URL path
             compound_table=self.compound_table,  # Compound tab rows: the tested targets of the validation reports
+            ubi_experiments=self.ubi_experiments, ubi_sites=self.ubi_sites,   # Compound tab Ubiquitinomics plots (None -> no section)
+            ubi_dir=os.path.join(output_dir, 'interfaces', 'ubiquitinomics_px'),
             compound_table_columns=getattr(params, 'COMPOUND_TABLE_COLUMNS',
                                            ['Primary', 'WT', 'KO_1', 'KO_2', 'BIND_1', 'BIND_2', 'UBI', 'MLN', 'SHARED']),
             compound_table_page_size=getattr(params, 'COMPOUND_TABLE_PAGE_SIZE', 100),   # Compound tab rows per page

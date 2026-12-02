@@ -15,6 +15,7 @@ _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, _REPO_ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # so `import make_synthetic` resolves
 
+import numpy as np
 import pandas as pd
 import make_synthetic                       # the fixture generator (tests/make_synthetic.py)
 import python.Px_interface as px            # module under test (chdir's to repo root on import)
@@ -44,6 +45,25 @@ def _pipeline():
         output.get_iface(data, params)
         _CACHE['built'] = (params, data, output)
     return _CACHE['built']
+
+
+def _ubi_fixture(compounds_df):
+    """Made-up ubiquitinomics plots on two batches of the panel (fake genes UG_*): batch A has a 30 min and a 15 min
+    experiment, with three sites (K1 significant) of each of its first two panel genes; batch B has one Bz experiment.
+    Each experiment has 500 UG_* sites, every 25th one significant.
+    Returns (ubi_experiments, ubi_sites, (batch A, batch B, the two genes of A))."""
+    rng = np.random.default_rng(3)
+    g = (compounds_df.dropna(subset=['molecule_batch_id']).groupby('molecule_batch_id')['gene']
+         .apply(lambda x: sorted(set(x))[:2]))
+    a, b = g.index[:2]
+    rep = pd.DataFrame({'id': range(3), 'uniqueubicontrast': ['UA30', 'UA15', 'UB'], 'molecule_batch_id': [a, a, b],
+                        'timepoint': ['30min', '15min', '15min']})
+    names = pd.Series({'UA30': 'C - DMSO', 'UA15': 'C - DMSO', 'UB': 'C-001_60_Bz - DMSO_60'})
+    rows = [[uc, f'UG_{i % 50:02d}', f'UG_{i % 50:02d}_K{i}', rng.normal(0, 0.4), 10 ** rng.uniform(-1.3, 0.2), i % 25 == 0]
+            for uc in names.index for i in range(500)]
+    rows += [[uc, x, f'{x}_K{k}', 0.8, 0.1, k == 1] for uc in ('UA30', 'UA15') for x in g[a] for k in (1, 2, 3)]
+    sites = pd.DataFrame(rows, columns=['uniqueubicontrast', 'genes', 'genes_ptm', 'logfc', 'se_coeff', 'significant'])
+    return px.ubi_experiments(rep, names), sites, (a, b, g[a])
 
 
 class TestDataPipeline(unittest.TestCase):
@@ -2516,6 +2536,23 @@ class TestRdsSource(unittest.TestCase):
         # target_ does not reach the report
         self.assertNotIn('target_', data.FBX_REPORT.columns)
 
+    def test_glues_report_colon_separator(self):
+        """Input: the fake database with the genes of each px_fbx_glues_report target joined by ':' in place of ';', as
+        one batch of the real table on 2026-12-01. Expected: FBX_REPORT has the targets of the normal RDS build (';').
+        Rationale: the build splits a target at ';' only, so 'G1:G2' became one gene that no experiment measures, and
+        its Compound tab row showed no volcano (user decision 2026-12-02: read ':' as ';')."""
+        from unittest import mock
+        g = self.db['px_fbx_glues_report']
+        db = dict(self.db, px_fbx_glues_report=g.assign(target=g['target'].str.replace(';', ':')))
+        data = px.DATA()
+        with mock.patch.object(px.fn, 'rds_table', side_effect=lambda table, **kw: db[table].copy()):
+            data.load_rds_fbx(self.params)
+        got, ref = (d.FBX_REPORT.set_index('uniquecontrast')['target'].sort_index() for d in (data, self.rds[0]))
+        # the fake table now joins two genes with ':'
+        self.assertTrue(db['px_fbx_glues_report']['target'].str.contains(':', na=False).any())
+        # the loader gives every target back with ';'
+        pd.testing.assert_series_equal(got, ref, check_dtype=False)
+
     def test_glues_report_of_2026_12(self):
         """Input: the fake database with px_fbx_glues_report in the columns of the real table on 2026-12-01: the genes
         in `target_` (`target` empty) and the batch ids in `molecule_batch_id` (no `srbnumber`). Expected: the compounds
@@ -2832,6 +2869,283 @@ class TestExpatImportOrder(unittest.TestCase):
                            timeout=300)
         # exit code 0 = no segfault (-11), and the SVG and its geometry exist
         self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+
+
+class TestUbiExperiments(unittest.TestCase):
+    """px.ubi_experiments (2026-12-02): the plots of the Ubiquitinomics section of the Compound tab, from the report."""
+
+    def test_order_title_and_newest_insert(self):
+        """Input: a report with one experiment on two batches, an older insert of an experiment (30min, id 3) under its
+        newest one (15min, id 4), a Bz experiment at '1h', and a time without a number whose name holds Bz2 and a Bz
+        reference. Expected: one row per (experiment, batch) from the newest insert, sorted by batch then minutes
+        ('1h' = 60), titled 'batch · time', with ' · Bz' for the compound-with-Bz experiment only. Rationale: user
+        decisions 2026-12-01 / 12-02 (shortest time first; Bz shown; the report time wins over the name)."""
+        rep = pd.DataFrame({'id': [1, 2, 5, 3, 4, 6],
+                            'uniqueubicontrast': ['E1', 'E1', 'E2', 'E3', 'E3', 'E4'],
+                            'molecule_batch_id': ['B1', 'B2', 'B3', 'B3', 'B3', 'B4'],
+                            'timepoint': ['15min', '15min', '1h', '30min', '15min', 'n/a']})
+        names = pd.Series({'E1': 'M1 - DMSO', 'E2': 'M3-001_60_Bz - DMSO_60', 'E3': 'M3-001 - DMSO', 'E4': 'M4_Bz2 - DMSO_Bz'})
+        e = px.ubi_experiments(rep, names)
+        # one row per (experiment, batch), in batch then time order
+        self.assertEqual(list(zip(e['uniqueubicontrast'], e['molecule_batch_id'])),
+                         [('E1', 'B1'), ('E1', 'B2'), ('E3', 'B3'), ('E2', 'B3'), ('E4', 'B4')])
+        # the newest insert of E3 (15min), an hour in minutes
+        self.assertEqual(e['minutes'].tolist()[:4], [15.0, 15.0, 15.0, 60.0])
+        # a time without a number has no minutes
+        self.assertTrue(np.isnan(e['minutes'].iloc[4]))
+        # the title: batch · time, and Bz only after a compound with Bz
+        self.assertEqual(e['title'].tolist(), ['B1 · 15min', 'B2 · 15min', 'B3 · 15min', 'B3 · 1h · Bz', 'B4 · n/a'])
+
+
+class TestUbiPlots(unittest.TestCase):
+    """fn.write_ubi_plots (2026-12-02): the images, the site files and the page data of the Ubiquitinomics section."""
+
+    @classmethod
+    def setUpClass(cls):
+        import tempfile
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.page = os.path.join(cls.tmp.name, 'interfaces')
+        cls.udir = os.path.join(cls.page, 'ubiquitinomics_px')
+        cls.e, cls.sites, cls.ids = _ubi_fixture(_pipeline()[2].compounds_df)
+        cls.ubi = px.fn.write_ubi_plots(cls.e, cls.sites, cls.udir, cls.page)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def _site_file(self, image):
+        import re
+        js = open(os.path.join(self.udir, 'upos', image[:-4] + '.js')).read()
+        m = re.fullmatch(r'window\.__uposAdd && __uposAdd\((".*?"), (\[.*?\]), JSON\.parse\((".*")\)\);\n', js, re.S)
+        return json.loads(m.group(1)), json.loads(m.group(2)), json.loads(json.loads(m.group(3)))
+
+    def test_page_data(self):
+        """Expected: one entry per plot in page order (batch A 15min, A 30min, B Bz), the plot indexes of each batch,
+        the folder relative to the page, and the genes of the plots. Rationale: the page shows the plots of the row's
+        batch, shortest time first (user decision 2026-12-01)."""
+        a, b, _ = self.ids
+        # the folder, relative to the page
+        self.assertEqual(self.ubi['base'], 'ubiquitinomics_px')
+        # the titles in page order
+        self.assertEqual([t for _, t in self.ubi['exp']], [f'{a} · 15min', f'{a} · 30min', f'{b} · 15min · Bz'])
+        # the plots of each batch
+        self.assertEqual(self.ubi['bat'], {a: [0, 1], b: [2]})
+        # the genes of the plots, for the gene search
+        self.assertEqual(set(self.ubi['genes']), {f'UG_{i:02d}' for i in range(50)} | set(self.ids[2]))
+
+    def test_files_and_names(self):
+        """Expected: one image and one site file per experiment, named by 12 hex characters. Rationale: a 16-hex '.svg'
+        name in the page is a volcano for prune_volcanoes.py, which stops when volcanoes_px lacks it."""
+        import re
+        imgs = sorted(f for f in os.listdir(self.udir) if f.endswith('.svg'))
+        # one image per experiment, the images of the page data
+        self.assertEqual(sorted({f for f, _ in self.ubi['exp']}), imgs)
+        self.assertEqual(len(imgs), 3)
+        for f in imgs:
+            # 12 hex characters
+            self.assertRegex(f, r'^[0-9a-f]{12}\.svg$')
+            # not a volcano name for the prune
+            self.assertEqual(re.findall(r'[0-9a-f]{16}\.svg', f), [])
+            # the site file of the image
+            self.assertTrue(os.path.exists(os.path.join(self.udir, 'upos', f[:-4] + '.js')))
+
+    def test_svg_titles_on_significant_up_sites(self):
+        """Expected: the image of the Bz experiment has a <title> on each significant up site (significant, logfc >= 0)
+        with its name, and on no other site. Rationale: user decision 2026-12-01, the other site names on hover."""
+        import re
+        s = self.sites[self.sites['uniqueubicontrast'] == 'UB']
+        up = s[s['significant'] & (s['logfc'] >= 0)]
+        svg = open(os.path.join(self.udir, self.ubi['exp'][2][0])).read()
+        # one title per significant up site, with its name
+        self.assertGreater(len(up), 0)
+        self.assertEqual(sorted(re.findall(r'<title>([^<]*)</title>', svg)), sorted(up['genes_ptm']))
+
+    def test_site_file(self):
+        """Expected: the site file of a plot calls __uposAdd with its image name, the 4 axes limits around the data, and
+        each site under the genes of its row, with its logfc and log10(se_coeff). Rationale: the page draws the sites
+        of the row's gene and of the pinned genes over the image from this file."""
+        img = self.ubi['exp'][0][0]
+        name, lim, pos = self._site_file(img)
+        s = self.sites[self.sites['uniqueubicontrast'] == 'UA15']
+        g = self.ids[2][0]
+        # the image name
+        self.assertEqual(name, img)
+        # the axes hold every site
+        self.assertLess(lim[0], s['logfc'].min()); self.assertGreater(lim[1], s['logfc'].max())
+        self.assertLess(lim[2], np.log10(s['se_coeff']).min()); self.assertGreater(lim[3], np.log10(s['se_coeff']).max())
+        # the three sites of a row gene, with their values
+        self.assertEqual(sorted(pos[g]), [[f'{g}_K{k}', 0.8, -1.0] for k in (1, 2, 3)])
+        # every site has an entry
+        self.assertEqual(sum(len(v) for v in pos.values()), len(s))
+
+    def test_site_label(self):
+        """Input: isoform sites of one gene, a site of two genes, a name with another form, an empty name. Expected: the
+        parts of the gene, once each; else the whole name; else the gene. Rationale: `genes_ptm` has one name per
+        accession of the protein group (wiki: the ubiquitinomics tables)."""
+        lab = px.fn._ubi_site_label
+        # isoforms of one gene: both parts, once each
+        self.assertEqual(lab('PCM1_K123;PCM1_K456;PCM1_K123', 'PCM1'), 'PCM1_K123;PCM1_K456')
+        # a site of two genes: the part of the gene
+        self.assertEqual(lab('HSPA1A_K77;HSPA1B_K77', 'HSPA1B'), 'HSPA1B_K77')
+        # no part of the gene: the whole name
+        self.assertEqual(lab('X_Y_K1', 'Y'), 'X_Y_K1')
+        # no name: the gene
+        self.assertEqual(lab('', 'Z'), 'Z')
+
+    def test_cache(self):
+        """Input: the same data a second time, then one changed site in the Bz experiment. Expected: the second time gives
+        the same names and writes no file; the change gives a new name to that experiment only. Rationale: a data
+        change renders again, the same data stays a cache hit (as the volcano names, 2026-10-23)."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            udir = os.path.join(d, 'ubiquitinomics_px')
+            first = px.fn.write_ubi_plots(self.e, self.sites, udir, d)
+            stamp = {f: os.path.getmtime(os.path.join(udir, f)) for f in os.listdir(udir) if f.endswith('.svg')}
+            again = px.fn.write_ubi_plots(self.e, self.sites, udir, d)
+            changed = self.sites.copy()
+            changed.loc[changed['uniqueubicontrast'].eq('UB').idxmax(), 'logfc'] += 1
+            third = px.fn.write_ubi_plots(self.e, changed, udir, d)
+            # the same data: the same names, no file written again
+            self.assertEqual(again['exp'], first['exp'])
+            self.assertEqual({f: os.path.getmtime(os.path.join(udir, f)) for f in stamp}, stamp)
+            # a changed experiment: a new name for it only
+            self.assertEqual([x[0] != y[0] for x, y in zip(first['exp'], third['exp'])], [False, False, True])
+
+
+class TestRdsUbi(unittest.TestCase):
+    """DATA.load_rds_ubi (2026-12-02): the ubiquitinomics report and its sites from the Px database."""
+
+    def test_load(self):
+        """Input: a fake report table (an experiment on two batches, an older insert, a Bz experiment) and a fake sites
+        query result with the text 'true' / 'false' (and one empty) in significant. Expected: UBI_EXPERIMENTS =
+        ubi_experiments of the report with the names from the sites; UBI_SITES with a bool significant and no contrast;
+        the report and the sites come from the tables of the config. Rationale: the 2026-12-02 tables."""
+        from types import SimpleNamespace
+        from unittest import mock
+        params = SimpleNamespace(RDS_HOST='h', RDS_DATABASE='d', RDS_CRED_FILE='c', RDS_CA_BUNDLE='b',
+                                 UBI_REPORT_TABLE='rep_t', UBI_SITES_TABLE='site_t')
+        rep = pd.DataFrame({'id': [1, 2, 3, 4], 'uniqueubicontrast': ['E1', 'E1', 'E2', 'E2'],
+                            'molecule_batch_id': ['B1', 'B2', 'B3', 'B3'], 'timepoint': ['15min', '15min', '30min', '15min']})
+        sites = pd.DataFrame({'uniqueubicontrast': ['E1', 'E1', 'E2', 'E2'],
+                              'contrast': ['M1 - DMSO', 'M1 - DMSO', 'M3-001_60_Bz - DMSO_60', 'M3-001_60_Bz - DMSO_60'],
+                              'genes': ['G1', 'G2', 'G1', 'G3;G3'], 'genes_ptm': ['G1_K1', 'G2_K2', 'G1_K1', 'G3_K3;G3_K9'],
+                              'logfc': [0.5, -0.2, 1.1, 0.0], 'se_coeff': [0.1, 0.2, 0.05, 0.3],
+                              'significant': ['true', 'false', 'TRUE', np.nan]})
+        data = px.DATA()
+        with mock.patch.object(px.fn, 'rds_table', return_value=rep) as rt, mock.patch.object(px.fn, 'rds_query', return_value=sites) as rq:
+            data.load_rds_ubi(params)
+        # the report table of the config
+        self.assertEqual(rt.call_args.args[0], 'rep_t')
+        # the sites query reads the sites table, limited to the report experiments
+        self.assertIn("Identifier('site_t')", repr(rq.call_args.args[0]))
+        self.assertIn("Identifier('rep_t')", repr(rq.call_args.args[0]))
+        # one plot per (experiment, batch), the newest insert, the Bz title from the experiment name
+        self.assertEqual(data.UBI_EXPERIMENTS['title'].tolist(), ['B1 · 15min', 'B2 · 15min', 'B3 · 15min · Bz'])
+        # a bool significant ('true' in any case; empty -> False), and no contrast column
+        self.assertEqual(data.UBI_SITES['significant'].tolist(), [True, False, True, False])
+        self.assertNotIn('contrast', data.UBI_SITES)
+
+
+class TestUbiCheckpoint(unittest.TestCase):
+    """get_iface keeps the Ubiquitinomics plots with the render inputs (2026-12-02)."""
+
+    def test_save_and_load(self):
+        """Input: the synthetic build with made-up plots on DATA (IFACE_OVERWRITE true), then two loads (false), with
+        and without UBI_REPORT_TABLE. Expected: the build saves ubi_experiments / ubi_sites.parquet and keeps the plots
+        on OUTPUT; the load with the key reads them back; the load without it has no plots. Rationale: a render from
+        the checkpoint keeps the section, and the config key turns it off."""
+        import copy, tempfile
+        params, _, built = _pipeline()
+        with tempfile.TemporaryDirectory() as d:
+            p = copy.copy(params)
+            p.IFACE_DIR = d
+            data, out = px.DATA(), px.OUTPUT()
+            for m in ('load_chemical_lib_df', 'load_old_df', 'load_new_df', 'get_contaminants_and_controls', 'get_gene_research'):
+                getattr(data, m)(p)
+            data.UBI_EXPERIMENTS, data.UBI_SITES, _ = _ubi_fixture(built.compounds_df)
+            out.combine_datasets(data, p)
+            out.get_de_validated(data, p)
+            out.get_iface(data, p)
+            # the build keeps and saves the plots
+            self.assertIs(out.ubi_experiments, data.UBI_EXPERIMENTS)
+            self.assertTrue(os.path.exists(os.path.join(d, 'ubi_experiments.parquet')))
+            self.assertTrue(os.path.exists(os.path.join(d, 'ubi_sites.parquet')))
+            loads = []
+            for key in ('px_ubiquitinomics_glues_report', None):
+                q = copy.copy(p)
+                q.IFACE_OVERWRITE, q.UBI_REPORT_TABLE = False, key
+                o = px.OUTPUT()
+                o.get_iface(px.DATA(), q)
+                loads.append(o)
+        # the load with the key reads the plots back
+        pd.testing.assert_frame_equal(loads[0].ubi_experiments, out.ubi_experiments)
+        pd.testing.assert_frame_equal(loads[0].ubi_sites, out.ubi_sites)
+        # the load without the key has no plots
+        self.assertIsNone(loads[1].ubi_experiments)
+
+
+class TestUbiSection(unittest.TestCase):
+    """The Ubiquitinomics section of the Compound tab in the page (2026-12-02): __UBI__, the files and the client code."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.params, cls.data, cls.output = _pipeline()
+        cls.out_dir = 'tmp/out_ubi'
+        cls.output.ubi_experiments, cls.output.ubi_sites, cls.ids = _ubi_fixture(cls.output.compounds_df)
+        try:
+            cls.output.build_interface(cls.data, cls.params, cls.out_dir)
+        finally:
+            cls.output.ubi_experiments = cls.output.ubi_sites = None
+
+    def _ubi(self, out_dir):
+        import re
+        js = open(os.path.join(out_dir, 'interfaces', 'Serac_Px_interface_data.js')).read()
+        m = re.search(r'window\.__UBI__ = (null|JSON\.parse\((".*?")\));\n', js)
+        return None if m.group(1) == 'null' else json.loads(json.loads(m.group(2)))
+
+    def test_page_data(self):
+        """Expected: __UBI__ holds the plots of the two batches in page order, the folder next to the HTML, and, for the
+        gene search, only the genes that no volcano measures (the UG_* genes, not the panel genes of batch A).
+        Rationale: the panel genes are in the volcano search index already."""
+        u, (a, b, genes) = self._ubi(self.out_dir), self.ids
+        # the plots of each batch, in time order
+        self.assertEqual(u['bat'], {a: [0, 1], b: [2]})
+        self.assertEqual([t for _, t in u['exp']], [f'{a} · 15min', f'{a} · 30min', f'{b} · 15min · Bz'])
+        # the image folder next to the HTML, with the images
+        self.assertEqual(u['base'], 'ubiquitinomics_px')
+        for f, _ in u['exp']:
+            self.assertTrue(os.path.exists(os.path.join(self.out_dir, 'interfaces', 'ubiquitinomics_px', f)))
+        # the search genes: only the genes that no volcano measures
+        self.assertEqual(set(u['genes']), {f'UG_{i:02d}' for i in range(50)})
+
+    def test_client_wired(self):
+        """Expected: the page code has the section (a Proteomics and an Ubiquitinomics bar in an open row, the plots of
+        the row's batch), the overlay (the row gene's sites in red, the pinned genes, 'no site:'), the site file loader,
+        and the search genes. Rationale: user decisions 2026-12-01 / 12-02 (picture: the plots under the proteomics
+        volcanoes)."""
+        html = open(os.path.join(self.out_dir, 'interfaces', 'Serac_Px_interface.html')).read()
+        # an open row of a batch with plots: the bars, and the plots of the batch; no section for another batch
+        self.assertIn("(u ? '<div class=\"vsec\">Proteomics</div>' : '')", html)
+        self.assertIn("var h = '<div class=\"vsec\">Ubiquitinomics</div>", html)
+        self.assertIn('var ix = UBI ? UBI.bat[r.mbid] || [] : [];\n      if (!ix.length) return "";', html)
+        # the overlay runs with each redraw of the volcano rings
+        self.assertIn('if (UBI) placeUbi();', html)
+        self.assertIn('n.textContent = "no site: " + miss.join(", ");', html)
+        # the site file of a plot, loaded when a row shows it
+        self.assertIn('s.src = UBI.base + "/upos/" + fn.replace(/[.]svg$/, "") + ".js";', html)
+        # the genes of the plots join the volcano search
+        self.assertIn('if (VPOS && UBI) UBI.genes.forEach(', html)
+
+    def test_no_section_without_data(self):
+        """Input: the same build without plots. Expected: __UBI__ = null and no ubiquitinomics_px folder. Rationale: a
+        build without UBI_REPORT_TABLE (or from Dropbox) keeps the Compound tab as before."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            self.output.build_interface(self.data, self.params, d)
+            # no page data
+            self.assertIsNone(self._ubi(d))
+            # no folder
+            self.assertFalse(os.path.exists(os.path.join(d, 'interfaces', 'ubiquitinomics_px')))
 
 
 if __name__ == '__main__':

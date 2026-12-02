@@ -103,6 +103,8 @@ VALIDATION_PLATE_SUFFIXES:         # plate-name suffixes forming a validation st
 # not in VALIDATION_PLATE_SUFFIXES (UBI for now) shows a red cross until its plates exist and you add it there.
 COMPOUND_TABLE_COLUMNS: [Primary, WT, KO_1, KO_2, BIND_1, BIND_2, UBI, MLN, SHARED]   # Compound tab status columns, in order: Primary + MLN from the plates; the others from px_fbx_glues_report
 COMPOUND_TABLE_PAGE_SIZE: 100        # Compound tab: rows per page
+UBI_REPORT_TABLE: px_ubiquitinomics_glues_report   # Compound tab Ubiquitinomics plots (PX_SOURCE rds): the report, one row per experiment + Molecule-Batch ID + time point; empty -> no section
+UBI_SITES_TABLE: px_ubiquitinomics                 # the sites of the report experiments (logfc, se_coeff, significant)
 VOLCANO_TARGET_ADJP: 0.05          # validation volcano (report targets): a target colours if adjpval < this, any logfc; other genes grey
 FBXO31_INDEPENDENT_TICKED: false   # false -> the "FBXO31 independent" target box starts UNticked (those genes
                                    # hidden on load, still toggle-able); true -> both validation boxes ticked
