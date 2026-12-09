@@ -2,8 +2,8 @@
 # Rendered by Terraform (templatefile in ec2.tf). Do not edit on the instance.
 #
 # cloud-init runs this at ~8s uptime, BEFORE the VPC endpoints / VPN-propagated routes are
-# reachable. So we do NO network work here — we only drop an idempotent provisioning script
-# and a systemd unit, then hand off. The unit runs AFTER network-online.target and retries
+# reachable. So we do NO network work here — we only drop an idempotent provisioning script,
+# the login service of both sites and their systemd units, then hand off. The unit runs AFTER network-online.target and retries
 # until the endpoints answer, so a fresh/replaced box self-provisions with no manual re-run.
 set -euo pipefail
 
@@ -37,7 +37,24 @@ attempt() {
   chmod 640 /etc/nginx/.htpasswd
   chown root:nginx /etc/nginx/.htpasswd
 
+  # the cookie login of both sites: a new session key at each boot (px-login sets it, nginx maps it)
+  key=$(python3 -c 'import secrets; print(secrets.token_hex(32))') || return 1
+  install -d -m 0750 -g nginx /etc/px-login || return 1
+  install -m 0640 -g nginx /dev/null /etc/px-login/token && printf '%s' "$key" > /etc/px-login/token || return 1
+  install -m 0600 /dev/null /etc/px-login/token.map && printf '"%s" 1;\n' "$key" > /etc/px-login/token.map || return 1
+
   cat > /etc/nginx/conf.d/webapp.conf <<'NGINX'
+# the cookie login: 1 when the cookie of the site (px production, px_dev the dev site) holds this boot's session key
+map_hash_bucket_size 128;   # room for the 64-character session key
+map $cookie_px $px_ok {
+    default 0;
+    include /etc/px-login/token.map;
+}
+map $cookie_px_dev $px_dev_ok {
+    default 0;
+    include /etc/px-login/token.map;
+}
+
 server {
     listen 80 default_server;
     return 301 https://$host$request_uri;
@@ -85,12 +102,42 @@ server {
         return 301 /Px_interface/;
     }
 
+    # both sites: the sign-in form (px-login: /login, /dev/login) and its cookie, in place of the Basic Auth box
     location /Px_interface/ {
+        auth_basic off;
+        if ($px_ok = 0) {
+            return 302 /login?next=$request_uri;
+        }
         try_files $uri $uri/ =404;
     }
 
     location /dev/Px_interface/ {
+        auth_basic off;
+        if ($px_dev_ok = 0) {
+            return 302 /dev/login?next=$request_uri;
+        }
         try_files $uri $uri/ =404;
+    }
+
+    location ~ ^(/dev)?/log(in|out)$ {
+        auth_basic off;
+        proxy_pass http://127.0.0.1:8081;
+    }
+
+    # the photo and the logo of the sign-in form (S3 login/)
+    location /login/ {
+        auth_basic off;
+    }
+}
+
+# the password check of px-login (localhost only): 200 when auth_basic accepts the Authorization header
+server {
+    listen 127.0.0.1:8082;
+    auth_basic           "Serac Px Interface";
+    auth_basic_user_file /etc/nginx/.htpasswd;
+
+    location = /check {
+        empty_gif;
     }
 }
 NGINX
@@ -100,6 +147,8 @@ NGINX
   # to the placeholder); a network error returns non-zero so the whole pass retries.
   aws s3 sync "s3://$BUCKET/interfaces/" /var/www/webapp/Px_interface/ --region "$REGION" || return 1
   aws s3 sync "s3://$BUCKET/dev/interfaces/" /var/www/webapp/dev/Px_interface/ --region "$REGION" || return 1
+  # the photo and the logo of the sign-in form
+  aws s3 sync "s3://$BUCKET/login/" /var/www/webapp/login/ --region "$REGION" || return 1
   if [ ! -s /var/www/webapp/Px_interface/Serac_Px_interface.html ]; then
     cat > /var/www/webapp/Px_interface/Serac_Px_interface.html <<'HTML'
 <!DOCTYPE html>
@@ -114,8 +163,8 @@ HTML
   find /var/www/webapp -type d -exec chmod 755 {} +
 
   nginx -t || return 1
-  systemctl enable nginx || return 1
-  systemctl restart nginx || return 1
+  systemctl enable nginx px-login || return 1
+  systemctl restart nginx px-login || return 1
   return 0
 }
 
@@ -130,6 +179,29 @@ done
 log "provisioned successfully on attempt $n"
 PROV
 chmod 700 /opt/provision-webapp.sh
+
+# the login service of both sites (aws-vpn/px_login.py); attempt() writes its session key, then starts it
+mkdir -p /opt/px-login
+echo '${px_login_py}' | base64 -d | gunzip > /opt/px-login/px_login.py
+
+cat > /etc/systemd/system/px-login.service <<'UNIT'
+[Unit]
+Description=Cookie login of the Px sites (/login, /logout, /dev/login, /dev/logout)
+After=network.target
+
+[Service]
+User=nginx
+Environment=PX_LOGIN_HOURS=${login_hours}
+ExecStart=/usr/bin/python3 /opt/px-login/px_login.py
+Restart=always
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
+UNIT
 
 cat > /etc/systemd/system/provision-webapp.service <<'UNIT'
 [Unit]

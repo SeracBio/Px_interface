@@ -606,11 +606,15 @@ class TestValidationDir(unittest.TestCase):
         its volcano in the open row."""
         import re
         with open('tmp_vdir/out_test/interfaces/Serac_Px_interface_data.js') as f:
-            m = re.search(r'window\.__COMPOUND_TABLE__ = JSON\.parse\((".*?")\);', f.read())
+            js = f.read()
+        m = re.search(r'window\.__COMPOUND_TABLE__ = JSON\.parse\((".*?")\);', js)
         ct = json.loads(json.loads(m.group(1)))
-        # the status columns (2026-12-01): Primary and MLN from the plates, the others from the validation report
-        self.assertEqual(ct['cols'], ['Primary', 'WT', 'KO_1', 'KO_2', 'BIND_1', 'BIND_2', 'UBI', 'MLN', 'SHARED'])
-        self.assertEqual(ct['rep'], [-1, 0, 1, 2, 3, 4, 5, -1, 6])
+        # the no-level box starts ticked when the config has no ACTIVITY_NO_LEVEL
+        self.assertIn('window.__ACTIVITY_NO_LEVEL__ = true;\n', js)
+        # the status columns (2026-12-07, no MLN): Primary from the plates, the others from the validation report
+        self.assertEqual(ct['cols'], ['Primary', 'WT', 'KO_1', 'KO_2', 'BIND_1', 'BIND_2', 'UBI', 'SHARED'])
+        # the place of each column in the report codes; -1: from the plates
+        self.assertEqual(ct['rep'], [-1, 0, 1, 2, 3, 4, 5, 6])
         # the tested-target rows: the batch, gene and compound, the report codes in column order, the next step, the comment
         t = self.out.compound_table.fillna('')
         st = ['wt', 'ko_1', 'ko_2', 'bind_1', 'bind_2', 'ubi', 'shared']
@@ -640,15 +644,27 @@ class TestValidationDir(unittest.TestCase):
         # Primary = a primary-screen plate (any batch); a suffix = a validation plate of the same batch
         self.assertIn('if (!v) { if (prim >= 0) pbit = 1 << prim; }', html)
         self.assertIn('else if (sx in suf) b.st |= 1 << suf[sx];', html)
-        # a row passes when a ticked plate kind has a hit with a ticked activity level (or no level), the devalidated
+        # a row passes when a ticked plate kind has a hit with a ticked activity level, the devalidated
         # box is ticked or its compound is not in the devalidated list, and the Targets toggle is off or its gene is hot
-        self.assertIn('if (((r.aP & mP) || (r.aV & mV)) && (wD || !r.dv) && (!ctHotOn || r.hot)) out.push(r); else hidden++;', html)
+        self.assertIn('if ((wPl ? ctPlateHit(r, mP, mv, ticked) : (r.aP & mP) || (r.aV & mv)) && (wD || !r.dv) && (!ctHotOn || r.hot)) out.push(r);', html)
+        # the validation box counts only a row with a tick in a status column other than Primary (user request 2026-12-09)
+        self.assertIn('r.vt = CT.cols.some(function(c, j) { return j !== prim && ctRank(r, j) === 0; }) ? 1 : 0;', html)
+        self.assertIn('var mv = r.vt ? mV : 0;', html)
+        self.assertIn('r.pv = !!(cs.pl && ctPlateHit(r, mP, mv, cs.pl));', html)
         self.assertIn('r.dv = cmpDevalidatedSet[r.cmp] ? 1 : 0;', html)
         # the Activity and devalidated boxes start as in the Explorer
         self.assertIn('ctLevels.forEach(function(a) { ctTicked[a] = !def || def.indexOf(a) >= 0; });', html)
         self.assertIn('cmpDv.checked = !cmpValDefaults || cmpValDefaults.indexOf(cmpValLabelNo) >= 0;', html)
-        # an open row shows the plate rows of the ticked kinds only
-        self.assertIn('return isValidationPlate(pl[0]) ? wV : wP;', html)
+        # the no-level box (key ""): its start state from the config, its label, and "all" / "none" set it too
+        self.assertIn('ctTicked[""] = window.__ACTIVITY_NO_LEVEL__ !== false;', html)
+        self.assertIn("(a ? rbEsc(a) : 'no level')", html)
+        self.assertIn('Object.keys(ctTicked).forEach(function(l) { ctTicked[l] = a === "all"; });', html)
+        # a hit with no level passes only when the no-level box is ticked (user request 2026-12-09)
+        self.assertIn('Object.keys(ctTicked).forEach(function(a) { if (ctTicked[a]) tick |= ctLevelBit(a); });', html)
+        self.assertNotIn('tick = CT_NOLVL', html)
+        # an open row shows the plate rows of the ticked kinds, the primary rows also under "validation" (user request
+        # 2026-12-09), and only the Explorer plates when that box is ticked
+        self.assertIn('return (isValidationPlate(pl[0]) ? wV : wP || wV) && (!wPl || ticked[pl[0]]);', html)
         self.assertIn('volcanoHtml(r.t, vps, r.gene, r.cmp)', html)
         # a report column is not a plate suffix; its cell shows the row's code: tick, cross, yellow hourglass, or empty
         self.assertIn('else if (CT.rep[j] < 0) suf[C] = j;', html)
@@ -658,6 +674,59 @@ class TestValidationDir(unittest.TestCase):
         self.assertIn('var x = {Y: 0, P: 1, N: 2}[r.rv.charAt(CT.rep[j])];', html)
         self.assertIn('txt = ["mbid", "gene", "nx", "cm"].indexOf(k) >= 0', html)
         self.assertIn('<th data-k="nx">Next step</th><th data-k="cm">Comment</th>', html)
+
+    def test_compound_explorer_plates(self):
+        """Input: the rendered fixture. Expected: the Plates section of the Compound tab holds an unticked "Explorer
+        plates" box with the count of the Explorer plates; when it is ticked, a row needs a hit of its own batch (or a
+        tested-target experiment) on a ticked Explorer plate, of a ticked kind and level, and an open row shows only
+        the volcanoes of these plates; a box change or a new plate choice renders the table again. Rationale: user
+        request 2026-12-03, show the compounds of chosen plates (e.g. a new primary screen) in the Compound tab."""
+        with open('tmp_vdir/out_test/interfaces/Serac_Px_interface.html') as f:
+            html = f.read()
+        # the box starts unticked, so the tab shows all plates as before; the label holds the plate count
+        self.assertIn('<input type="checkbox" id="cmp-pl">Explorer plates<span id="cmp-pln"></span>', html)
+        self.assertIn('cmpPlN.textContent = " (" + on.length + ")";', html)
+        # a plate of the row's batch in the set (the box gives the plates that the Explorer Plates filter ticks)
+        self.assertIn('if (!set[pl[0]] || (pl[5] || r.t[0]) !== r.mbid) continue;', html)
+        # a hit, or a tested-target experiment on a validation plate, of a ticked kind and level
+        self.assertIn('if ((!pl[6] || (pl[11] && v)) && (ctLevelBit(pl[3]) & (v ? mV : mP))) return true;', html)
+        # the box renders the table again
+        self.assertIn('[cmpPrim, cmpVal, cmpDv, cmpPl].forEach(function(b) { b.addEventListener("change", function() { ctRender(); }); });', html)
+        # the tab renders again when the box or its Explorer plates changed since the last render
+        self.assertIn('else if (ctPlateKey() !== ctPlKey) ctRender();', html)
+        self.assertIn('return cmpPl.checked ? on.join("|") : "";', html)
+
+    def test_compound_search_chips(self):
+        """Input: the rendered fixture. Expected: the Compound tab search has a suggestion list and a chip line; the
+        names to pin are the genes, batches and compounds of the table, the plates and the plate dates (a date also as
+        YYYYMMDD); a row shows when it matches any chip, and a date chip gives the plates of its date block; an open row
+        that matched through a pinned plate shows only those plates; a pasted list pins every exact name; a compound
+        opened from Explorer clears the chips. Rationale: user request and decisions 2026-12-04 (any chip, pin only,
+        a date = its plates)."""
+        with open('tmp_vdir/out_test/interfaces/Serac_Px_interface.html') as f:
+            html = f.read()
+        # the search, its suggestion list and the chip line
+        self.assertIn('<span id="cmp-sw"><input type="search" id="cmp-search"', html)
+        self.assertIn('<div id="cmp-ac"></div></span>', html)
+        self.assertIn('<div id="cmp-chips"></div>', html)
+        # the names to pin: genes and batches, compounds that are not a batch, plates, the dates of the dated plates
+        self.assertIn('ctRows.forEach(function(r) { add("gene", r.gene); add("mb", r.mbid); });', html)
+        self.assertIn('ctRows.forEach(function(r) { if (!seen["mb:" + r.cmp]) add("cmp", r.cmp); });', html)
+        self.assertIn('Object.keys(D).forEach(function(p) { if (!isValidationPlate(p)) add("date", D[p]); });', html)
+        # a date matches also without its dashes
+        self.assertIn('return x.t === "date" ? [x.u.replace(/-/g, ""), q.replace(/-/g, "")] : [x.u, q];', html)
+        # a row shows when it matches any chip: a hit of its batch on a pinned plate, or its gene, batch or compound
+        self.assertIn('r.pv = !!(cs.pl && ctPlateHit(r, mP, mv, cs.pl));', html)
+        self.assertIn('if (cs.n && !(r.pv || cs.gene[r.gene] || cs.mb[r.mbid] || cs.cmp[r.cmp])) continue;', html)
+        # a date chip gives the plates of its date block
+        self.assertIn('return Object.keys(ticked).filter(function(p) { return D[p] === d && !isValidationPlate(p); });', html)
+        # an open row that matched through a pinned plate shows only those plates; a row of a gene chip keeps all
+        self.assertIn('var vpin = r.pv ? vps.filter(function(pl) { return ctPinPl[pl[0]]; }) : [];', html)
+        self.assertIn('if (vpin.length) vps = vpin;', html)
+        # a pasted list splits at any character that is not in a name (single backslashes in the page)
+        self.assertIn(r"t.split(/[^\w.\-]+/).filter(Boolean).forEach(function(q) {", html)
+        # a compound opened from Explorer sets the search text and clears the chips
+        self.assertIn('cmpSearch.value = t[0] + " " + currentGene; ctOpen = {}; ctChips = []; ctChipsDraw();', html)
 
     def test_hot_targets(self):
         """Input: the fixture HOT_TARGETS CSV (G_00000, G_00020, G_00021, g_00030 in lower case, and G_99999 outside the
@@ -1128,6 +1197,16 @@ class TestRender(unittest.TestCase):
         self.assertIn('window.addEventListener("hashchange"', html)
         # the Link button writes the hash without firing hashchange
         self.assertIn('history.replaceState(null, "", "#" + buildHash())', html)
+        # an entry loses its spaces at the ends ('Plate=A, B'), and a plate name matches in any case (2026-12-03)
+        self.assertIn('return decodeURIComponent(x).trim();', html)
+        self.assertIn('if (!m) return all.filter(function(p) { return p.toUpperCase() === entry.toUpperCase(); });', html)
+        # a link with a matched plate ticks the Compound tab "Explorer plates" box, unless it holds cp=0
+        self.assertIn("sess.cmpPlates = !/^(0|false|off|no)$/i.test(q.cp || '');", html)
+        self.assertIn('if (typeof s.cmpPlates === "boolean") cmpPl.checked = s.cmpPlates;', html)
+        # the Link button writes cp=0 when the box is off
+        self.assertIn("if (on.length && !cmpPl.checked) parts.push('cp=0');", html)
+        # an open Compound tab takes the plates of a new link
+        self.assertIn('if (ctDrawn && document.body.classList.contains("tab-cmp")) ctShow();', html)
 
     def test_labels_link_wired(self):
         """A link #Labels=false (also off / 0 / no) starts the Labels eye shut; #Labels=true opens it
@@ -1489,6 +1568,7 @@ class TestFbxo31IndependentTicked(unittest.TestCase):
 class TestFilterDefaults(unittest.TestCase):
     """The config filter defaults reach the page: SHOW_PLATE 'validation <date>' ticks that validation
     block (the JS no longer forces validation plates off), ACTIVITY_DEFAULTS picks the Activity boxes,
+    ACTIVITY_NO_LEVEL false starts the Compound tab "no level" box unticked,
     an empty DEPMAP/CONF/LOF_DEFAULTS ticks every box (injected null, not []), LABELS_ON false
     starts the Labels eye toggle off, and Z_FIT_PAD null keeps the z axis on all genes."""
 
@@ -1500,6 +1580,7 @@ class TestFilterDefaults(unittest.TestCase):
         cls.stem = ['Pw10KO', 'Pw10MLN', 'Pw10WT']
         params.SHOW_PLATE = ['validation ' + min(output.plate2date[p] for p in cls.stem).replace('-', '')]
         params.ACTIVITY_DEFAULTS = ['Single', 'Low']
+        params.ACTIVITY_NO_LEVEL = False
         params.DEPMAP_DEFAULTS, params.CONF_DEFAULTS, params.LOF_DEFAULTS = [], [], []
         params.LABELS_ON = False
         params.Z_FIT_PAD = None
@@ -1534,6 +1615,12 @@ class TestFilterDefaults(unittest.TestCase):
         """ACTIVITY_DEFAULTS ['Single', 'Low'] -> only the matching Activity levels start ticked."""
         # the bare names resolve to the real level labels
         self.assertEqual(sorted(self._inj('ACTIVITY_DEFAULTS')), ['Low (2-10)', 'Single (1)'])
+
+    def test_no_level_box_from_config(self):
+        """ACTIVITY_NO_LEVEL false -> __ACTIVITY_NO_LEVEL__ false, so the Compound tab "no level" box starts
+        unticked and the rows of its hits are hidden on load."""
+        # the injected start state of the no-level box
+        self.assertIn('window.__ACTIVITY_NO_LEVEL__ = false;\n', self.js)
 
     def test_empty_target_defaults_tick_all(self):
         """Empty DEPMAP/CONF/LOF_DEFAULTS -> null, so every box starts ticked. An injected [] is truthy
@@ -1683,13 +1770,31 @@ class TestResolvePlateDefaults(unittest.TestCase):
         # no space after 'validation' still names the dated stems
         self.assertEqual(px.resolve_plate_defaults(p2d, ['validation20260812'], ('WT', 'KO'))[0], ['PvKO', 'PvWT'])
 
+    def test_undated_plates(self):
+        """Input: `plates` adds plates with no date: the primary plate Pn, PvMLN of the dated stem Pv, and the stem Pu
+        (PuWT, PuKO) with no dated plate. Expected: a date entry never ticks them; 'validation' ticks every validation
+        plate; 'validation 20260812' ticks PvMLN with its stem, not Pu. Rationale: PX_KEEP_UNDATED (user decision
+        2026-12-09); the same plates as the page link (linkPlates)."""
+        p2d, suf = {**self.p2d, 'PvWT': '2026-08-12', 'PvKO': '2026-08-13'}, ('WT', 'MLN', 'KO')
+        extra = ['Pn', 'PvMLN', 'PuWT', 'PuKO', 'Pa']
+        # a date entry: the dated primary plates of that date only
+        self.assertEqual(px.resolve_plate_defaults(p2d, ['20260811'], suf, extra)[0], ['Pa'])
+        # 'validation': every validation plate, with or without a date
+        self.assertEqual(px.resolve_plate_defaults(p2d, ['validation'], suf, extra)[0],
+                         ['PuKO', 'PuWT', 'PvKO', 'PvMLN', 'PvWT'])
+        # 'validation 20260812': the whole Pv stem, also its plate with no date
+        self.assertEqual(px.resolve_plate_defaults(p2d, ['validation 20260812'], suf, extra)[0], ['PvKO', 'PvMLN', 'PvWT'])
+        # no entry: the latest date block, as before
+        self.assertEqual(px.resolve_plate_defaults(p2d, None, suf, extra)[0], ['Pd'])
+
 
 class TestDownloadCddPngs(unittest.TestCase):
-    """data.download_cdd_pngs: opt-in compound-PNG refresh from CDD Vault.
+    """data.download_cdd_pngs: opt-in download of the missing library PNGs from CDD Vault.
     - UPDATE_PNGS false -> no-op (no import, no network).
-    - UPDATE_PNGS true  -> reads the token file and drives the CDD downloader with the
-      library's naming convention (prefix 'SRB-', strip_prefix False) into SRB_PNG_DIR.
-    The real CDD module is stubbed via sys.modules so no network call is made."""
+    - UPDATE_PNGS true  -> reads the token file, asks CDD by name (/molecules?names=, 100 a call)
+      for the library compounds without a PNG, and drives the CDD downloader with the library's
+      naming convention (prefix 'SRB-', strip_prefix False) into SRB_PNG_DIR.
+    The real CDD module and its session are stubbed via sys.modules, so no network call is made."""
 
     def test_noop_when_disabled(self):
         """UPDATE_PNGS false returns immediately and never touches the downloader."""
@@ -1698,7 +1803,7 @@ class TestDownloadCddPngs(unittest.TestCase):
         boom = types.ModuleType('download_cdd_structures')
         def _explode(*a, **k):
             raise AssertionError('CDD downloader called though UPDATE_PNGS is false')
-        boom.make_session = boom.list_molecules_in_search = boom.download_all = _explode
+        boom.make_session = boom.download_all = _explode
         sys.modules['download_cdd_structures'] = boom
         try:
             # disabled -> returns None without importing/calling the downloader
@@ -1706,39 +1811,61 @@ class TestDownloadCddPngs(unittest.TestCase):
         finally:
             del sys.modules['download_cdd_structures']
 
-    def test_calls_downloader_with_library_naming(self):
-        """UPDATE_PNGS true: token read+stripped, search id coerced to str, and download_all
-        invoked with prefix 'SRB-' / strip_prefix False into the configured SRB_PNG_DIR."""
+    def test_asks_cdd_by_name_for_missing_pngs(self):
+        """Library of 152 fake names plus an empty one; the first already has a PNG; CDD lacks the last.
+        Expect: token read+stripped; the 151 missing names go to /vaults/7108/molecules in 2 calls
+        (100 + 51); a returned molecule whose name was not asked (a synonym hit) is dropped; and
+        download_all gets the 150 found molecules with prefix 'SRB-' / strip_prefix False into SRB_PNG_DIR."""
         import types, tempfile
         from types import SimpleNamespace
-        calls = {}
+        calls = {'get': []}
+        lib = [f'C_{i:04d}' for i in range(152)]
+
+        class _Resp:
+            def __init__(self, objs): self.objs = objs
+            def raise_for_status(self): pass
+            def json(self): return {'count': len(self.objs), 'objects': self.objs}
+
+        class _Session:
+            def get(self, url, params=None, timeout=None):
+                asked = params['names'].split(',')
+                calls['get'].append((url, asked))
+                return _Resp([{'id': lib.index(n), 'name': n} for n in asked if n != lib[-1]]
+                             + [{'id': -1, 'name': 'SYNONYM_HIT'}])
+
         m = types.ModuleType('download_cdd_structures')
-        def _mk(tok): calls['token'] = tok; return 'SESSION'
-        def _list(s, v, sr): calls['list'] = (s, v, sr); return [{'id': 7}, {'id': 8}]
-        def _dl(s, v, mols, out, **kw): calls['dl'] = {'vault': v, 'mols': mols, 'out': str(out), **kw}; return (2, 0, 0)
-        m.make_session, m.list_molecules_in_search, m.download_all = _mk, _list, _dl
+        m.API_BASE = 'https://cdd.test/api/v1'
+        def _mk(tok): calls['token'] = tok; return _Session()
+        def _dl(s, v, mols, out, **kw): calls['dl'] = {'vault': v, 'mols': mols, 'out': str(out), **kw}; return (len(mols), 0, 0)
+        m.make_session, m.download_all = _mk, _dl
         sys.modules['download_cdd_structures'] = m
         with tempfile.TemporaryDirectory() as d:
             tok = os.path.join(d, 'tok')
             with open(tok, 'w') as _f: _f.write('SECRET\n')
             png_dir = os.path.join(d, 'srb_png')
-            params = SimpleNamespace(UPDATE_PNGS=True, CDD_VAULT=7108, CDD_SEARCH=23196193,
-                                     CDD_TOKEN_FILE=tok, SRB_PNG_DIR=png_dir)
+            os.makedirs(png_dir)
+            open(os.path.join(png_dir, f'{lib[0]}.png'), 'wb').close()
+            data = px.DATA()
+            data.serac_df = pd.DataFrame({'compound': lib + [None]})
+            params = SimpleNamespace(UPDATE_PNGS=True, CDD_VAULT=7108, CDD_TOKEN_FILE=tok, SRB_PNG_DIR=png_dir)
             try:
-                px.DATA().download_cdd_pngs(params)
+                data.download_cdd_pngs(params)
             finally:
                 del sys.modules['download_cdd_structures']
         # token read from the file and stripped before make_session
         self.assertEqual(calls['token'], 'SECRET')
-        # vault passed through; search id coerced to string
-        self.assertEqual(calls['list'][1], 7108)
-        self.assertEqual(calls['list'][2], '23196193')
-        # library filename convention + configured output dir + the listed molecules
+        # the missing names go to the vault molecules route in 2 calls of 100 and 51
+        self.assertEqual([u for u, _ in calls['get']], ['https://cdd.test/api/v1/vaults/7108/molecules'] * 2)
+        self.assertEqual([len(n) for _, n in calls['get']], [100, 51])
+        # the name with a PNG on disk is not asked
+        self.assertNotIn(lib[0], [x for _, n in calls['get'] for x in n])
+        # download_all gets only the asked names that CDD found (no synonym hit, no name that CDD lacks)
+        self.assertEqual([x['name'] for x in calls['dl']['mols']], lib[1:-1])
+        # library filename convention + configured output dir + vault
         self.assertEqual(calls['dl']['prefix'], 'SRB-')
         self.assertFalse(calls['dl']['strip_prefix'])
         self.assertEqual(calls['dl']['out'], png_dir)
         self.assertEqual(calls['dl']['vault'], 7108)
-        self.assertEqual(len(calls['dl']['mols']), 2)
 
 
 class TestVolcanoDedup(unittest.TestCase):
@@ -2094,8 +2221,9 @@ class TestPublish(unittest.TestCase):
                          ['*_2dtest.html', 'volcanoes_px/*.json'])
         # the EC2 stops at the first error
         self.assertEqual(lines[0], 'set -e')
-        # the EC2 copies nothing if the dev path answers without the password (not 401)
-        self.assertIn("-w '%{http_code}' https://127.0.0.1/dev/Px_interface/)\" = 401 ||", lines[1])
+        # the EC2 copies nothing if the dev path answers without the password (not 401, not a 302 to a login page)
+        self.assertIn("-w '%{http_code} %{redirect_url}' https://127.0.0.1/dev/Px_interface/)\" in "
+                      "401*|302*/login?next=*) ;; *) echo", lines[1])
         # the first copy skips the HTML, and the second copy (no exclude) brings it last
         self.assertIn("--exclude '*.html'", lines[2])
         self.assertTrue(lines[3].startswith('aws s3 sync s3://b/dev/interfaces/ /var/www/webapp/dev/Px_interface/'))
@@ -2141,6 +2269,167 @@ class TestPublish(unittest.TestCase):
         # a failed EC2 sync stops the CLI with an error
         with self.assertRaises(SystemExit):
             self._publish('Failed')
+
+
+class TestLogin(unittest.TestCase):
+    """aws-vpn/px_login.py, the cookie login of both sites (2026-12-09), on a free local port. A fake nginx password
+    check (px_login.CHECK) accepts only user:pw. Also the boot template that installs it (aws-vpn/user_data.sh.tftpl)."""
+    SITES = (('', '/Px_interface/', 'px=', '/'), ('/dev', '/dev/Px_interface/', 'px_dev=', '/dev/'))   # prefix, home, cookie, path
+
+    @classmethod
+    def setUpClass(cls):
+        import base64, http.server, importlib.util, tempfile, threading
+        spec = importlib.util.spec_from_file_location('px_login', os.path.join(_REPO_ROOT, 'aws-vpn', 'px_login.py'))
+        cls.m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.m)
+        good = 'Basic ' + base64.b64encode(b'user:pw').decode()
+
+        class Check(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200 if self.headers.get('Authorization') == good else 401)
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+        cls.check = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Check)
+        cls.check_url, cls.m.CHECK = cls.m.CHECK, f'http://127.0.0.1:{cls.check.server_address[1]}/check'
+        with tempfile.NamedTemporaryFile('w', suffix='.token', delete=False) as f:
+            f.write('k' * 64 + '\n')
+        cls.token_file = f.name
+        cls.srv = cls.m.serve(0, cls.token_file)
+        cls.m.Login.log_message = lambda *a: None
+        for s in (cls.check, cls.srv):
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+        cls.base = f'http://127.0.0.1:{cls.srv.server_address[1]}'
+
+    @classmethod
+    def tearDownClass(cls):
+        for s in (cls.check, cls.srv):
+            s.shutdown()
+            s.server_close()
+        os.unlink(cls.token_file)
+
+    def _req(self, path, form=None):
+        """(status, headers, body) of a GET of `path`, or of a POST of the dict `form`; no redirect is followed."""
+        import urllib.error, urllib.parse, urllib.request
+
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *a, **k):
+                return None
+        try:
+            r = urllib.request.build_opener(NoRedirect).open(
+                self.base + path, data=urllib.parse.urlencode(form).encode() if form else None, timeout=5)
+        except urllib.error.HTTPError as e:
+            r = e
+        return r.getcode(), r.headers, r.read().decode()
+
+    def test_sign_in_form(self):
+        """Input: GET /login and /dev/login with next=<a page of the site with a query>. Expected: 200 and a form that
+        1Password detects: method post to the same page, the two fields each with a label, an id, a name and the
+        autocomplete value, a submit button; `next` HTML-escaped in a hidden field; the title of the site; the photo
+        and the logo from /login/. Rationale: the 1Password developer guide; the form is the reason for this login."""
+        for prefix, home, _, _ in self.SITES:
+            code, _, body = self._req(f'{prefix}/login?next={home}?a=1&b="2"')
+            # the form page answers 200
+            self.assertEqual(code, 200)
+            # one post form to the page, its two fields with a label, an id, a name and an autocomplete value, a submit
+            for s in (f'<form id="login" method="post" action="{prefix}/login">', '<label for="username">',
+                      'id="username" name="username" autocomplete="username"', '<label for="password">',
+                      'type="password" id="password" name="password" autocomplete="current-password"',
+                      '<button type="submit"'):
+                self.assertIn(s, body)
+            # the title of the site, the photo and the logo
+            for s in (f'<h1>Serac Px interface{" (dev)" if prefix else ""}</h1>', 'url(/login/cover.jpg)',
+                      'src="/login/logo.jpg"'):
+                self.assertIn(s, body)
+            # the hidden next keeps the full page address, HTML-escaped
+            self.assertIn(f'name="next" value="{home}?a=1&amp;b=&quot;2&quot;"', body)
+
+    def test_sign_in(self):
+        """Input: POST /login and /dev/login with a wrong, then with the right password (the fake check accepts
+        user:pw). Expected: wrong -> 401, the form again with the error, no cookie; right -> 303 to `next` with its
+        #fragment, and the cookie of the site (the key, the path of the site, Max-Age of HOURS, Secure, HttpOnly,
+        SameSite=Lax). Rationale: nginx lets a request in only with this cookie, and a deep link survives the sign-in."""
+        for prefix, home, name, path in self.SITES:
+            nxt = f'{home}#Tab=Compound'
+            code, h, body = self._req(f'{prefix}/login', {'username': 'user', 'password': 'bad', 'next': nxt})
+            # a wrong password: 401, the error text, no cookie
+            self.assertEqual((code, 'Wrong username or password.' in body, h.get('Set-Cookie')), (401, True, None))
+            code, h, _ = self._req(f'{prefix}/login', {'username': 'user', 'password': 'pw', 'next': nxt})
+            # the right password: 303 back to the page, with its fragment
+            self.assertEqual((code, h['Location']), (303, nxt))
+            # the cookie of the site holds the session key, only over HTTPS, hidden from scripts
+            self.assertEqual(h['Set-Cookie'], f'{name}{"k" * 64}; Path={path}; Max-Age={int(self.m.HOURS * 3600)}; '
+                                              'Secure; HttpOnly; SameSite=Lax')
+
+    def test_next_stays_on_the_site(self):
+        """Input: next values that leave the site, go to the other site or break a header, and one page of the site,
+        for both sites. Expected: the home page of the site for the bad ones, the page unchanged. Rationale: no
+        redirect to another site, no split header."""
+        for (prefix, home, _, _), (_, other, _, _) in zip(self.SITES, self.SITES[::-1]):
+            for bad in ('https://evil.example/', f'//evil.example{home}', other, '', f'{home}\r\nSet-Cookie: x=1'):
+                # a value outside the site becomes the home page of the site
+                self.assertEqual(self.m.safe_next(prefix, bad), home, msg=repr(bad))
+            # a page of the site stays as it is
+            self.assertEqual(self.m.safe_next(prefix, f'{home}a.html#Plate=x,y'), f'{home}a.html#Plate=x,y')
+
+    def test_sign_out(self):
+        """Input: GET /logout and /dev/logout. Expected: 303 to the login page of the site and an empty cookie of the
+        site with Max-Age=0. Rationale: the browser drops the session (Basic Auth has no sign-out)."""
+        for prefix, _, name, path in self.SITES:
+            code, h, _ = self._req(f'{prefix}/logout')
+            # back to the form, and the browser drops the cookie of the site
+            self.assertEqual((code, h['Location'], h['Set-Cookie']),
+                             (303, f'{prefix}/login', f'{name}; Path={path}; Max-Age=0; Secure; HttpOnly; SameSite=Lax'))
+
+    def test_user_data(self):
+        """Input: aws-vpn/user_data.sh.tftpl rendered as Terraform's templatefile renders it (the values of ec2.tf;
+        px_login_py = base64gzip of px_login.py). Expected: only those values in ${...}, bash -n passes, the embedded
+        service is px_login.py byte for byte, nginx has the maps, the cookie checks of both sites, the login location
+        (the 4 pages of px-login, not the photo) and the password check on the ports and the cookie names of
+        px_login.py, the photo and the logo come from S3 login/ to the /login/ location, and the user data stays
+        below 16 KB. Rationale: a bad template stops the server at boot (both sites), and Terraform renders it only
+        at apply."""
+        import base64, gzip, re, subprocess, urllib.parse
+        d = os.path.join(_REPO_ROOT, 'aws-vpn')
+        with open(os.path.join(d, 'px_login.py'), 'rb') as f:
+            py = f.read()
+        with open(os.path.join(d, 'user_data.sh.tftpl')) as f:
+            tpl = f.read()
+        val = {'region': 'eu-north-1', 'project': 'proj', 'bucket': 'proj-interface-1', 'login_hours': '12',
+               'px_login_py': base64.b64encode(gzip.compress(py)).decode()}
+        # the template uses only the values that ec2.tf passes
+        self.assertEqual(set(re.findall(r'\$\{(\w+)\}', tpl)), set(val))
+        out = re.sub(r'\$\{(\w+)\}', lambda x: val[x.group(1)], tpl)
+        # bash accepts the rendered script
+        self.assertEqual(subprocess.run(['bash', '-n'], input=out, text=True).returncode, 0)
+        blob = re.search(r"echo '([A-Za-z0-9+/=]+)' \| base64 -d \| gunzip > /opt/px-login/px_login.py", out).group(1)
+        # the embedded login service is px_login.py, byte for byte
+        self.assertEqual(gzip.decompress(base64.b64decode(blob)), py)
+        nginx = out.split("<<'NGINX'\n")[1].split('\nNGINX\n')[0]
+        # the map bucket for the 64-character key (default 64: nginx -t fails, seen on the EC2 2026-12-09), the proxy
+        # to px-login, the localhost password check and the location of the photo and the logo
+        for s in ('map_hash_bucket_size 128;', 'include /etc/px-login/token.map;', 'location ~ ^(/dev)?/log(in|out)$ {',
+                  f'proxy_pass http://127.0.0.1:{self.m.PORT};', f'listen {urllib.parse.urlsplit(self.check_url).netloc};',
+                  f'location = {urllib.parse.urlsplit(self.check_url).path} {{', 'empty_gif;', 'location /login/ {'):
+            self.assertIn(s, nginx)
+        for prefix, (_, home, name) in self.m.SITES.items():
+            # each site: the map of its cookie, and the cookie check on its pages that sends to its login page
+            for s in (f'map $cookie_{name} ${name}_ok {{', f'location {home} {{\n        auth_basic off;\n        if '
+                      f'(${name}_ok = 0) {{\n            return 302 {prefix}/login?next=$request_uri;'):
+                self.assertIn(s, nginx)
+        login = re.search(r'location ~ (\S+) \{', nginx).group(1)
+        # the login location takes the 4 pages of px-login, and not the photo, the logo or a page of a site
+        self.assertEqual([p for p in ('/login', '/logout', '/dev/login', '/dev/logout', '/login/cover.jpg',
+                                      '/dev/Px_interface/', '/Px_interface/login') if re.search(login, p)],
+                         ['/login', '/logout', '/dev/login', '/dev/logout'])
+        # the page takes its photo and logo from /login/, and the boot pass copies them there from S3 login/
+        self.assertEqual(set(re.findall(r'/login/\w+\.jpg', self.m.PAGE.template)), {'/login/cover.jpg', '/login/logo.jpg'})
+        self.assertIn('aws s3 sync "s3://$BUCKET/login/" /var/www/webapp/login/ ', out)
+        # the boot pass writes the session key where px_login.py reads it
+        self.assertIn(f'> {self.m.TOKEN_FILE} ||', out)
+        # the user data stays below the EC2 limit of 16 KB
+        self.assertLess(len(out.encode()), 16384)
 
 
 class TestDropboxAccess(unittest.TestCase):
@@ -2664,6 +2953,39 @@ class TestRdsSource(unittest.TestCase):
         # every plate of the RDS build keeps its date
         self.assertEqual({p: out.plate2date.get(p) for p in self.rds[1].plate2date}, self.rds[1].plate2date)
 
+    def test_keep_undated_experiments(self):
+        """Input: PX_KEEP_UNDATED true (no CDD); the new contrast on the new plate Pw99, and a copy of it on a plate
+        that PX_DATES dates. Expected: both enter the report and the measure table; the copy takes the date of its
+        plate, Pw99 gets no date; every plate of the RDS build keeps its date. Rationale: user decision 2026-12-09
+        (show the experiments that no source dates)."""
+        import copy
+        from unittest import mock
+        p = copy.copy(self.params)
+        p.PX_KEEP_UNDATED = True
+        r = self.db['px_fbx_report']
+        plate, dup = r.loc[r['uniquecontrast'] == self.changed, 'plate'].iloc[0], self.extra + '_DATED'
+        db = dict(self.db)
+        for t in ('px_fbx_measure', 'px_fbx_report'):
+            db[t] = pd.concat([db[t], db[t][db[t]['uniquecontrast'] == self.extra].assign(uniquecontrast=dup, plate=plate)],
+                              ignore_index=True)
+        data, out = px.DATA(), px.OUTPUT()
+        with mock.patch.object(px.fn, 'rds_table', side_effect=lambda table, **kw: db[table].copy()):
+            for m in ('load_chemical_lib_df', 'load_old_df', 'load_new_df', 'get_contaminants_and_controls', 'get_gene_research'):
+                getattr(data, m)(p)
+            out.combine_datasets(data, p)
+        # both new contrasts are in the report and in the measure table
+        for uc in (self.extra, dup):
+            self.assertIn(uc, set(data.FBX_REPORT['uniquecontrast']))
+            self.assertIn(uc, set(data.FBX_MEASURE['uniquecontrast']))
+        day = out.report.assign(uc=out.report['uniquecontrast'].astype(str)).set_index('uc')['date']
+        # the copy takes the date of its plate
+        self.assertEqual(day[dup], pd.Timestamp(out.plate2date[plate]))
+        # Pw99 has no date, on the plate and on the combined report
+        self.assertNotIn('Pw99', out.plate2date)
+        self.assertTrue(pd.isna(day[self.extra]))
+        # every plate of the RDS build keeps its date
+        self.assertEqual({k: out.plate2date.get(k) for k in self.rds[1].plate2date}, self.rds[1].plate2date)
+
     def test_msscore(self):
         """Input: the RDS build. Expected: the main-table contrasts get ms_score = -log10(p) * -logfc on their
         significant, down-regulated rows; the archived contrasts keep their exported rows; the glues (validation)
@@ -2757,6 +3079,27 @@ class TestCddDates(unittest.TestCase):
         self.assertTrue(pd.isna(v.iloc[0]))
         # the Pw02 inside the second name matches
         self.assertEqual(v.iloc[1], pd.Timestamp('2026-08-18'))
+
+    def test_dg_plate_at_the_start_of_the_name(self):
+        """Input: CDD lists a batch on its primary DG plate only; the report has the batch on that plate under a
+        validation name (without and with underscores) and under a primary name whose Pw plate CDD does not list
+        for the batch, the batch on another DG plate, and another batch on the same plate. Expected: the CDD day for
+        the three names of the batch's plate (also through fbx_dates); NaN for the other plate and the other batch.
+        Rationale: user decision 2026-12-09 (rule B); still no batch-only fallback."""
+        cdd = pd.concat([self.cdd, pd.DataFrame([('SRB-0000005-002', 'DG45_A01', pd.Timestamp('2026-07-24'))],
+                                                columns=self.cdd.columns)], ignore_index=True)
+        report = pd.DataFrame([('uc5', 'SRB-0000005-002', 'DG45VDA01KO'), ('uc6', 'SRB-0000005-002', 'DG45VD_A01_WT'),
+                               ('uc10', 'SRB-0000005-002', 'DG45_A01_Pw01'), ('uc7', 'SRB-0000005-002', 'DG46VDA01KO'),
+                               ('uc8', 'SRB-0000006-001', 'DG45VDA01KO')],
+                              columns=['uniquecontrast', 'srbnumber', 'plate'])
+        v = px.fn.cdd_pair_value(report, cdd, 'date', 'max', batch_col='srbnumber', plate_col='plate')
+        # the batch's primary DG plate dates the three names of that plate
+        self.assertEqual(v.iloc[:3].tolist(), [pd.Timestamp('2026-07-24')] * 3)
+        # another DG plate, or another batch on the same plate: no day
+        self.assertTrue(v.iloc[3:].isna().all())
+        # the date step of load_rds_fbx: uc1 from PX_DATES, then the three experiments of the batch's DG plate
+        self.assertEqual(px.fn.fbx_dates(self.px_dates, report, cdd, verbose=False),
+                         {'uc1': '2026-06-16', 'uc5': '2026-07-24', 'uc6': '2026-07-24', 'uc10': '2026-07-24'})
 
     def test_cdd_px_sources_reads_readouts(self):
         """Input: two fake protocol rows, the second with no Source and no Date. Expected: (batch, plate, source, date)
@@ -3130,11 +3473,25 @@ class TestUbiSection(unittest.TestCase):
         self.assertIn('var ix = UBI ? UBI.bat[r.mbid] || [] : [];\n      if (!ix.length) return "";', html)
         # the overlay runs with each redraw of the volcano rings
         self.assertIn('if (UBI) placeUbi();', html)
-        self.assertIn('n.textContent = "no site: " + miss.join(", ");', html)
+        # the overlay names the genes without a site in the plot
+        self.assertIn('n.textContent = "no site: " + um.miss.join(", ");', html)
         # the site file of a plot, loaded when a row shows it
         self.assertIn('s.src = UBI.base + "/upos/" + fn.replace(/[.]svg$/, "") + ".js";', html)
         # the genes of the plots join the volcano search
         self.assertIn('if (VPOS && UBI) UBI.genes.forEach(', html)
+
+    def test_plot_download(self):
+        """Expected: each plot has the download icon of the volcanoes, and its PNG has 'Ubiquitinomics · ' in the title
+        and the sites of the overlay (ubiMarks, shared with placeUbi). Rationale: user request 2026-12-09 ("downloadable
+        just like the proteomics plots")."""
+        html = open(os.path.join(self.out_dir, 'interfaces', 'Serac_Px_interface.html')).read()
+        # the icon of the volcanoes on each plot
+        self.assertIn("+ '<span class=\"vdl\" title=\"Save this plot as PNG\">' + VDL_ICON + '</span></div></div>';", html)
+        # the second title line names the plot kind
+        self.assertIn('(wrap.classList.contains("uwrap") ? "Ubiquitinomics · " : "") + sub];', html)
+        # the PNG draws the same sites as the overlay
+        self.assertIn('var um = wrap.classList.contains("uwrap") ? ubiMarks(wrap) : null;', html)
+        self.assertIn('var um = ubiMarks(wrap), A = UBI.axrect; if (!um) return;', html)
 
     def test_no_section_without_data(self):
         """Input: the same build without plots. Expected: __UBI__ = null and no ubiquitinomics_px folder. Rationale: a

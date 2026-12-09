@@ -217,9 +217,11 @@ resource "aws_ssm_parameter" "htpasswd" {
 # -------------------------------------------------------
 locals {
   user_data = templatefile("${path.module}/user_data.sh.tftpl", {
-    region  = var.aws_region
-    project = var.project_name
-    bucket  = aws_s3_bucket.interface.bucket
+    region      = var.aws_region
+    project     = var.project_name
+    bucket      = aws_s3_bucket.interface.bucket
+    px_login_py = base64gzip(file("${path.module}/px_login.py")) # the login service of both sites
+    login_hours = var.login_hours
   })
 }
 

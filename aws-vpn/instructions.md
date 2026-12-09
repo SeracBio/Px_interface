@@ -12,7 +12,8 @@ Last updated: 2026-07-03
 - A VPC gateway endpoint for S3 (for `dnf` package installs at boot)
 - A Virtual Private Gateway (VGW) and Customer Gateway (CGW) for Site-to-Site VPN
 - Two IPsec/IKEv2 tunnels with AES-256 encryption
-- Nginx serving the Serac Px Interface over HTTPS with HTTP basic auth
+- Nginx serving the Serac Px Interface over HTTPS, with a login page and a session cookie for each site (`/login`
+  for production, `/dev/login` for the dev site; the `px-login` service)
 - Self-signed TLS certificate stored encrypted in SSM Parameter Store
 - Remote Terraform state in S3 (encrypted, versioned) with DynamoDB locking
 
@@ -133,7 +134,8 @@ Configure both tunnels — AWS uses one as active, one as standby for redundancy
 
 The instance **auto-pulls** the interface from the S3 artifacts bucket at boot into
 `/var/www/webapp/Px_interface/` (production, prefix `interfaces/`) and `/var/www/webapp/dev/Px_interface/` (the
-dev site, prefix `dev/interfaces/`, 2026-11-09). nginx asks for the password on the full site. The normal path is
+dev site, prefix `dev/interfaces/`, 2026-11-09). nginx asks for the password on the full site (on the dev site
+through its login page, see Step 8). The normal path is
 the publish and promote steps in the README ("Publish the interface"). The steps below are the manual path
 (no SSH, no manual `cp`). Upload
 **before** Step 4's apply and a fresh box serves it immediately; upload after and refresh with one command.
@@ -183,13 +185,60 @@ Or by private IP directly (works immediately, no DNS needed; cert will warn on t
 https://172.20.2.10/Px_interface/          # or: terraform output ec2_private_ip
 ```
 
-You will see an HTTP basic auth prompt — use the `serac_user` credentials from step 3. Off the VPN it is
+You will see the login page — use the `serac_user` credentials from step 3. Off the VPN it is
 unreachable, by design.
+
+### The login pages (`/login`, `/dev/login`, 2026-12-09)
+
+Each site has a login page in place of the browser's sign-in box, because 1Password fills a form in a page but
+cannot fill the browser's box. The username and password do not change.
+
+| Site | Pages | Login page | Cookie | Cookie path |
+|---|---|---|---|---|
+| production | `/Px_interface/` | `/login` | `px` | `/` |
+| dev | `/dev/Px_interface/` | `/dev/login` | `px_dev` | `/dev/` |
+
+- nginx sends a request for a page of a site without a valid cookie of that site to its login page
+  (`?next=<page>`).
+- The `px-login` service (`aws-vpn/px_login.py`, Python standard library, `127.0.0.1:8081`) shows the form. On a
+  sign-in it asks nginx to check the username and password against `/etc/nginx/.htpasswd` (`127.0.0.1:8082`).
+  Then it sets the cookie of the site and opens the page again, with its `#` part.
+- The cookie holds a session key that the boot pass makes at each boot (`/etc/px-login/token`; nginx reads it
+  from `/etc/px-login/token.map`). A server restart signs everybody out.
+- A sign-in lasts `login_hours` (variable, default 12). `/logout` and `/dev/logout` sign out.
+- In 1Password, add `https://advantedge.seracbio.com/login` and `https://advantedge.seracbio.com/dev/login` as
+  websites of the login item.
+- A path outside the two sites keeps the browser's sign-in box (`auth_basic` at the server level).
+
+**The photo and the logo of the login page.** nginx serves them from `/login/` with no password. The boot pass
+copies them from the S3 folder `login/` to `/var/www/webapp/login/`. Upload them one time, before the apply that
+first needs them. From the repo root:
+
+```bash
+B=$(terraform -chdir=aws-vpn output -raw interface_bucket)
+aws s3 cp images/serac_biosciences_cover.jpeg "s3://$B/login/cover.jpg" --region eu-north-1
+aws s3 cp images/serac_logo_combined_rgb-1200x1081.jpg "s3://$B/login/logo.jpg" --region eu-north-1
+```
+
+If a file is missing, the page shows a light blue band in place of the photo, or the word "Serac" in place of
+the logo. To change a file later, upload it again with the same name. Then copy it onto the running box with
+SSM: `sudo aws s3 sync s3://<BUCKET>/login/ /var/www/webapp/login/ --region eu-north-1`. This change needs no apply.
+
+A change to `px_login.py`, to `user_data.sh.tftpl` or to `login_hours` changes the user data, so
+`terraform apply` replaces the EC2 (`user_data_replace_on_change`). Both sites stop until the new box has
+provisioned (about 6 minutes on 2026-12-09; see the note below).
+
+To check the service over SSM: `systemctl status px-login` / `journalctl -u px-login`. On the box,
+`curl -sk -o /dev/null -w '%{http_code} %{redirect_url}\n' https://127.0.0.1/Px_interface/` gives
+`302 https://127.0.0.1/login?next=/Px_interface/`. AL2023 runs SELinux in
+permissive mode by default. In enforcing mode, SELinux can stop nginx on the ports 8081 and 8082; see the
+denials with `ausearch -m AVC -ts recent`.
 
 > **A freshly applied/replaced box self-provisions in the background** — `user_data` installs a systemd unit
 > (`provision-webapp`) that waits for the network then retries `dnf`/SSM/S3 until they answer, so `nginx` may take
 > a few minutes to start (no manual `part-001`/SSH needed). If the page refuses to connect right after apply,
-> wait ~2–3 min. To watch progress over SSM: `systemctl status provision-webapp` / `journalctl -u provision-webapp`.
+> wait about 6 min. Before nginx starts, the boot pass copies both sites from S3 (about 1.8 GB and 48,000 files
+> on 2026-12-09). This time increases when the interface gets larger. To watch progress over SSM: `systemctl status provision-webapp` / `journalctl -u provision-webapp`.
 
 ### Remove the self-signed cert browser warning (optional but recommended)
 
@@ -217,7 +266,7 @@ On-prem / VPN                         AWS VPC (172.20.0.0/16)
       |          (conditional forwarder)       (private zone -> 172.20.2.10)
       |                                        |
       |                               EC2 t3.micro @ 172.20.2.10
-      |                               nginx HTTPS + Basic Auth
+      |                               nginx HTTPS + login page (session cookie)
       |                               serves /Px_interface/ + /dev/Px_interface/  (auto-pulled from S3 at boot)
       |                                        |
       |                        (SSM + S3 + DNS via VPC endpoints — no NAT, no public IP)

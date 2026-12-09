@@ -971,7 +971,26 @@ _INTERFACE_INJECT = '''
   #cmp-view .pg-btn.disabled { color: #ccc; border-color: #eee; cursor: default; background: none; }
   #cmp-page { font-size: 11px; color: #555; min-width: 110px; text-align: center; }
   #cmp-scroll { flex: 1 1 auto; overflow: auto; }
-  #cmp-search { flex: 0 1 420px; padding: 4px 8px; font: 12px sans-serif; border: 1px solid #bbb; border-radius: 4px; }
+  #cmp-sw { position: relative; flex: 0 1 420px; display: flex; }
+  #cmp-search { flex: 1 1 auto; min-width: 0; padding: 4px 8px; font: 12px sans-serif; border: 1px solid #bbb; border-radius: 4px; }
+  #cmp-ac { position: absolute; top: 100%; left: 0; right: 0; z-index: 10001; background: #fff; border: 1px solid #bbb;
+            border-top: none; border-radius: 0 0 4px 4px; max-height: 260px; overflow-y: auto; display: none;
+            box-shadow: 0 3px 8px rgba(0,0,0,0.15); }
+  #cmp-ac .ac-item { padding: 3px 8px; font: 12px sans-serif; cursor: pointer; }
+  #cmp-ac .ac-item.active, #cmp-ac .ac-item:hover { background: #e8eef6; }
+  #cmp-ac .ac-empty { padding: 3px 8px; font: 12px sans-serif; color: #999; }
+  #cmp-ac .ac-tag { font-size: 9px; color: #fff; background: #b8860b; border-radius: 3px; padding: 0 4px; }
+  #cmp-chips { display: none; font: 11px sans-serif; }
+  #cmp-chips .pin-hd { font-weight: 700; color: #1D3557; margin-right: 4px; }
+  #cmp-chips .cmp-clr { color: #888; font-weight: 400; cursor: pointer; }
+  #cmp-chips .cmp-clr:hover { text-decoration: underline; }
+  #cmp-chips .pin-chip { display: inline-flex; align-items: center; gap: 4px; margin: 2px 3px 0 0; padding: 1px 4px 1px 7px;
+                         background: #fff7d6; border: 1px solid #FFC400; border-radius: 10px; }
+  #cmp-chips .pin-cmp { background: #eef2f8; border-color: #1D3557; }
+  #cmp-chips .pin-pl { background: #eaf6ef; border-color: #2a9d8f; }
+  #cmp-chips .pin-n { color: #888; font-size: 10px; }
+  #cmp-chips .pin-x { cursor: pointer; color: #b8860b; font-weight: 700; padding: 0 2px; }
+  #cmp-chips .pin-x:hover { color: #1D3557; }
   #cmp-count { color: #555; font-size: 11px; }
   #cmp-table { border-collapse: collapse; margin: 0 12px 24px; min-width: 760px; }
   #cmp-table th { position: sticky; top: 0; z-index: 2; background: #f3f6fb; color: #1D3557; text-align: left;
@@ -1362,14 +1381,17 @@ _INTERFACE_INJECT = '''
 <div id="cmp-view">
   <div class="cmp-bar">
     <div class="cmp-line">
-      <input type="search" id="cmp-search" placeholder="search a Molecule-Batch ID or a gene…" autocomplete="off" spellcheck="false">
+      <span id="cmp-sw"><input type="search" id="cmp-search" placeholder="search, or pin a batch, compound, gene, plate or date…" autocomplete="off" spellcheck="false"
+             title="Type to filter the rows. Push Enter (or click a suggestion) to pin a Molecule-Batch ID, a compound, a gene, a plate or a date (its plates). Paste a list to pin every name that matches. A row shows when it matches any pinned name."><div id="cmp-ac"></div></span>
       <span id="cmp-count"></span>
       <span class="cmp-pager"><span class="pg-btn" id="cmp-prev" title="previous page">◀</span><span id="cmp-page"></span><span class="pg-btn" id="cmp-next" title="next page">▶</span></span>
     </div>
+    <div id="cmp-chips"></div>
     <div class="cmp-line cmp-filters">
       <span class="cmp-flab">Plates</span>
       <label title="the rows whose gene went down significantly in a primary-screen experiment of the batch; an open row shows the primary-screen volcanoes"><input type="checkbox" id="cmp-prim" checked>primary</label>
-      <label title="the rows whose gene went down significantly in a validation experiment (WT, KO, MLN, BIND) of the batch, and the tested targets; an open row shows these volcanoes"><input type="checkbox" id="cmp-val" checked>validation</label>
+      <label title="the rows with a tick in a validation column (every status column but Primary: a YES in the validation report); an open row shows the validation and the primary-screen volcanoes"><input type="checkbox" id="cmp-val" checked>validation</label>
+      <label title="only the rows whose gene went down significantly on a plate that the Explorer Plates filter ticks (a link with Plate= ticks this box); an open row shows only the volcanoes of these plates"><input type="checkbox" id="cmp-pl">Explorer plates<span id="cmp-pln"></span></label>
       <span class="disp-sep cmp-dv">|</span>
       <span class="cmp-flab cmp-dv">Compounds</span>
       <label class="cmp-dv" title="the compounds of the devalidated list (the Explorer Validation filter); untick to hide their rows"><input type="checkbox" id="cmp-dv" checked>devalidated</label>
@@ -2346,15 +2368,16 @@ _INTERFACE_INJECT = '''
       }
       return '<img loading="lazy" src="' + ("data:image/png;base64," + v) + '"/>';
     }
+    // The download icon of the volcanoes and the ubiquitinomics plots (.vdl -> saveVolcanoPng)
+    var VDL_ICON = '<svg viewBox="0 0 16 16" width="12" height="12"><path d="M8 2v8M4.5 6.5 8 10l3.5-3.5M3 13.5h10" '
+                 + 'fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
     // Volcano element = the shared per-experiment base <object> wrapped so the focal-gene ring
     // (pl[9] = [fx,fy], drawn client-side by placeRings) can be overlaid on top. '' -> no volcano.
     function volEl(pl, gene) {
       if (!pl[2]) return '<div class="vmiss">(no volcano)</div>';
       var pos = pl[9];
       var attr = (pos && pos.length === 2) ? ' data-fx="' + pos[0] + '" data-fy="' + pos[1] + '"' : '';
-      var dl = VMODE === "svg" ? '<span class="vdl" title="Save this volcano as PNG"><svg viewBox="0 0 16 16" width="12" height="12">'
-             + '<path d="M8 2v8M4.5 6.5 8 10l3.5-3.5M3 13.5h10" fill="none" stroke="currentColor" stroke-width="1.8" '
-             + 'stroke-linecap="round" stroke-linejoin="round"/></svg></span>' : '';
+      var dl = VMODE === "svg" ? '<span class="vdl" title="Save this volcano as PNG">' + VDL_ICON + '</span>' : '';
       return '<div class="vwrap" data-g="' + rbEsc(gene) + '"' + attr + '>' + vimg(pl[2]) + dl + '</div>';
     }
     // The volcanoes of entry t for `gene`: the plate-rows vps grouped into validation stems (the primary screen
@@ -2648,8 +2671,23 @@ _INTERFACE_INJECT = '''
       });
       if (UBI) placeUbi();
     }
-    // The overlay of each ubiquitinomics plot: the sites of the row's gene in red with their names, then the sites of the
-    // pinned genes; "no site:" names the genes without a site in the plot.
+    // The sites on one ubiquitinomics plot: marks [{s, fx, fy, col}] (s = [site, logfc, log10 SE]; fractions of the
+    // image), the row's gene in red first, then the pinned genes; miss = the genes without a site. null while they load.
+    function ubiMarks(wrap) {
+      var fn = wrap.querySelector("object.vobj").getAttribute("data-ufn"), d = uposImg[fn];
+      if (!d) { loadUpos(fn); return null; }
+      var A = UBI.axrect, L = d.lim, g = wrap.getAttribute("data-g"), out = {marks: [], miss: []};
+      [g].concat(volPins.filter(function(p) { return p !== g; })).forEach(function(gene, k) {
+        if (!d.g[gene]) { out.miss.push(gene); return; }
+        d.g[gene].forEach(function(s) {
+          out.marks.push({s: s, col: k ? UCOL_PIN : UCOL_ROW, fx: A[0] + (s[1] - L[0]) / (L[1] - L[0]) * (A[2] - A[0]),
+                          fy: 1 - (A[1] + (s[2] - L[2]) / (L[3] - L[2]) * (A[3] - A[1]))});
+        });
+      });
+      return out;
+    }
+    // The overlay of each ubiquitinomics plot: the sites of ubiMarks with their names; "no site:" names the genes
+    // without a site in the plot.
     function placeUbi() {
       document.querySelectorAll(".uwrap").forEach(function(wrap) {
         var obj = wrap.querySelector("object.vobj"), box = obj && ringFor(obj, 0, 0); if (!box) return;
@@ -2657,32 +2695,25 @@ _INTERFACE_INJECT = '''
         if (!svg) { svg = svgEl("svg", {"class": "vringsvg"}); wrap.appendChild(svg); }
         svg.setAttribute("width", box.w); svg.setAttribute("height", box.h);
         while (svg.firstChild) svg.removeChild(svg.firstChild);
-        var fn = obj.getAttribute("data-ufn"), d = uposImg[fn];
-        if (!d) { loadUpos(fn); return; }
-        var A = UBI.axrect, L = d.lim, g = wrap.getAttribute("data-g"), miss = [];
-        [g].concat(volPins.filter(function(p) { return p !== g; })).forEach(function(gene, k) {
-          var col = k ? UCOL_PIN : UCOL_ROW;
-          if (!d.g[gene]) { miss.push(gene); return; }
-          d.g[gene].forEach(function(s) {
-            var fx = A[0] + (s[1] - L[0]) / (L[1] - L[0]) * (A[2] - A[0]),
-                fy = 1 - (A[1] + (s[2] - L[2]) / (L[3] - L[2]) * (A[3] - A[1])), p = ringFor(obj, fx, fy), lft = fx > 0.7;
-            svg.appendChild(svgEl("circle", {cx: p.x.toFixed(1), cy: p.y.toFixed(1), r: 3.5, fill: col, stroke: "#fff",
-                                             "stroke-width": 0.8}));
-            var t = svgEl("text", {x: (lft ? p.x - 5 : p.x + 5).toFixed(1), y: (p.y - 4).toFixed(1),
-                                   "text-anchor": lft ? "end" : "start", "font-size": 9, "font-weight": 700, fill: col});
-            t.textContent = s[0];
-            svg.appendChild(t);
-            var h = svgEl("circle", {cx: p.x.toFixed(1), cy: p.y.toFixed(1), r: 7, fill: "transparent", "class": "vpin-hit"}),
-                tt = svgEl("title", {});
-            tt.textContent = s[0] + " · logfc " + s[1].toFixed(2) + " · SE " + Math.pow(10, s[2]).toPrecision(2);
-            h.appendChild(tt);
-            svg.appendChild(h);
-          });
+        var um = ubiMarks(wrap), A = UBI.axrect; if (!um) return;
+        um.marks.forEach(function(m) {
+          var s = m.s, p = ringFor(obj, m.fx, m.fy), lft = m.fx > 0.7;
+          svg.appendChild(svgEl("circle", {cx: p.x.toFixed(1), cy: p.y.toFixed(1), r: 3.5, fill: m.col, stroke: "#fff",
+                                           "stroke-width": 0.8}));
+          var t = svgEl("text", {x: (lft ? p.x - 5 : p.x + 5).toFixed(1), y: (p.y - 4).toFixed(1),
+                                 "text-anchor": lft ? "end" : "start", "font-size": 9, "font-weight": 700, fill: m.col});
+          t.textContent = s[0];
+          svg.appendChild(t);
+          var h = svgEl("circle", {cx: p.x.toFixed(1), cy: p.y.toFixed(1), r: 7, fill: "transparent", "class": "vpin-hit"}),
+              tt = svgEl("title", {});
+          tt.textContent = s[0] + " · logfc " + s[1].toFixed(2) + " · SE " + Math.pow(10, s[2]).toPrecision(2);
+          h.appendChild(tt);
+          svg.appendChild(h);
         });
-        if (miss.length) {
+        if (um.miss.length) {
           var a = ringFor(obj, A[0], 1 - A[3]), n = svgEl("text", {x: (a.x + 4).toFixed(1), y: (a.y + 11).toFixed(1),
                                                                   "font-size": 10, "font-style": "italic", fill: "#888"});
-          n.textContent = "no site: " + miss.join(", ");
+          n.textContent = "no site: " + um.miss.join(", ");
           svg.appendChild(n);
         }
       });
@@ -2771,14 +2802,14 @@ _INTERFACE_INJECT = '''
         });
       });
     }
-    // PNG of one volcano as shown: a title, the image, the ring and the pinned genes (3x the screen size).
+    // PNG of one volcano or ubiquitinomics plot as shown: a title, the image and its marks (3x the screen size).
     // A file:// page cannot export a canvas that holds a local image, so it opens the image instead.
     function volTitle(wrap) {
       var cell = wrap.closest(".vcell");
       if (cell) {
-        var lab = cell.parentNode.previousElementSibling;
+        var lab = cell.parentNode.previousElementSibling, sub = (cell.querySelector(".vlabel") || {}).textContent || "";
         return [(lab && lab.classList.contains("vstem-lab")) ? lab.textContent : (wrap.getAttribute("data-g") || currentGene),
-                (cell.querySelector(".vlabel") || {}).textContent || ""];
+                (wrap.classList.contains("uwrap") ? "Ubiquitinomics · " : "") + sub];
       }
       var prev = wrap.previousElementSibling;
       return [(prev && prev.classList.contains("vlabel")) ? prev.textContent : (wrap.getAttribute("data-g") || currentGene), ""];
@@ -2818,6 +2849,20 @@ _INTERFACE_INJECT = '''
           c.fillStyle = "#888"; c.font = "italic " + (10 * k) + "px sans-serif"; c.textAlign = "start";
           c.fillText("not measured: " + pm.miss.join(", "), X(VPOS.axrect[0]) + 4 * k, Y(1 - VPOS.axrect[3]) + 11 * k);
         }
+        var um = wrap.classList.contains("uwrap") ? ubiMarks(wrap) : null;   // an ubiquitinomics plot: its sites, as placeUbi
+        if (um) {
+          um.marks.forEach(function(m) {
+            var lft = m.fx > 0.7;
+            c.fillStyle = m.col; c.beginPath(); c.arc(X(m.fx), Y(m.fy), 3.5 * k, 0, 2 * Math.PI); c.fill();
+            c.strokeStyle = "#fff"; c.lineWidth = 0.8 * k; c.stroke();
+            c.font = "700 " + (9 * k) + "px sans-serif"; c.textAlign = lft ? "end" : "start";
+            c.fillText(m.s[0], X(m.fx) + (lft ? -5 : 5) * k, Y(m.fy) - 4 * k);
+          });
+          if (um.miss.length) {
+            c.fillStyle = "#888"; c.font = "italic " + (10 * k) + "px sans-serif"; c.textAlign = "start";
+            c.fillText("no site: " + um.miss.join(", "), X(UBI.axrect[0]) + 4 * k, Y(1 - UBI.axrect[3]) + 11 * k);
+          }
+        }
         var name = (t[0] + "_" + t[1]).replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 120) + ".png";
         try {
           cv.toBlob(function(b) { saveBlob(b, name, [{description: "PNG image", accept: {"image/png": [".png"]}}]); }, "image/png");
@@ -2851,7 +2896,9 @@ _INTERFACE_INJECT = '''
         cmpNext = document.getElementById("cmp-next"), cmpActs = document.getElementById("cmp-acts"),
         cmpPrim = document.getElementById("cmp-prim"), cmpVal = document.getElementById("cmp-val"),
         cmpDv = document.getElementById("cmp-dv"), cmpHot = document.getElementById("cmp-hot"),
-        cmpScroll = document.getElementById("cmp-scroll"), cmpImg = document.getElementById("cmp-img");
+        cmpScroll = document.getElementById("cmp-scroll"), cmpImg = document.getElementById("cmp-img"),
+        cmpPl = document.getElementById("cmp-pl"), cmpPlN = document.getElementById("cmp-pln"),
+        cmpAc = document.getElementById("cmp-ac"), cmpChips = document.getElementById("cmp-chips");
     if (!Object.keys(cmpDevalidatedSet).length)   // no devalidated compound in the page: no box
       document.querySelectorAll("#cmp-view .cmp-dv").forEach(function(el) { el.style.display = "none"; });
     var ctHotSet = {}, ctHotOn = false;   // the Targets toggle: the hot targets of the page; on = only their rows
@@ -2860,7 +2907,8 @@ _INTERFACE_INJECT = '''
       document.querySelectorAll("#cmp-view .cmp-hot").forEach(function(el) { el.style.display = "none"; });
     var ctRows = null, ctOrderDef = null, ctKeys = {}, ctLast = null, ctSort = {k: null, dir: 1}, ctOpen = {}, ctCarry = "",
         ctDrawn = false, ctPage = 0, ctSpan = CT.cols.length + 5, ctSize = Math.max(1, CT.page || 100), ctTimer = null,
-        ctThumb = {};
+        ctThumb = {}, ctPlKey = "", ctChips = [], ctNames = null, ctPinPl = null, ctAcData = [], ctAcAct = -1,
+        CT_KIND = {gene: "gene", mb: "batch", cmp: "compound", plate: "plate", date: "date"};
     var ctLevels = (window.__ACTIVITIES__ || []).slice(), ctLevelIdx = {}, ctTicked = {};
     ctLevels.forEach(function(a, i) { ctLevelIdx[a] = i; });
     function ctLevelBit(a) {   // the bit of an activity level (CT_NOLVL: no level); a level outside __ACTIVITIES__ gets the next bit
@@ -2903,6 +2951,7 @@ _INTERFACE_INJECT = '''
       ctRows.forEach(function(r, i) {   // a tested target with no experiment in the page stays a validation row
         r.i = i; r.txt = (r.mbid + " " + r.gene).toUpperCase();
         if (r.tgt && !r.aV) r.aV = CT_NOLVL;
+        r.vt = CT.cols.some(function(c, j) { return j !== prim && ctRank(r, j) === 0; }) ? 1 : 0;   // a tick in a validation column
         r.dv = cmpDevalidatedSet[r.cmp] ? 1 : 0;
         r.hot = ctHotSet[r.gene] ? 1 : 0;
       });
@@ -2918,9 +2967,11 @@ _INTERFACE_INJECT = '''
         + '<th data-k="nx">Next step</th><th data-k="cm">Comment</th></tr>';
       var def = window.__ACTIVITY_DEFAULTS__;   // the Activity and devalidated boxes start as in the Explorer
       ctLevels.forEach(function(a) { ctTicked[a] = !def || def.indexOf(a) >= 0; });
+      ctTicked[""] = window.__ACTIVITY_NO_LEVEL__ !== false;   // the no-level box (config ACTIVITY_NO_LEVEL)
       cmpDv.checked = !cmpValDefaults || cmpValDefaults.indexOf(cmpValLabelNo) >= 0;
-      cmpActs.innerHTML = ctLevels.map(function(a) {
-        return '<label><input type="checkbox" value="' + rbEsc(a) + '"' + (ctTicked[a] ? ' checked' : '') + '>' + rbEsc(a) + '</label>';
+      cmpActs.innerHTML = ctLevels.concat("").map(function(a) {
+        return '<label' + (a ? '' : ' title="a hit that has no activity in its report, or a tested target that has no experiment in the page"')
+          + '><input type="checkbox" value="' + rbEsc(a) + '"' + (ctTicked[a] ? ' checked' : '') + '>' + (a ? rbEsc(a) : 'no level') + '</label>';
       }).join('');
     }
     function ctTextOrder(k) {   // the row indexes in the natural order of column k, then of the other text column (cached)
@@ -2931,16 +2982,86 @@ _INTERFACE_INJECT = '''
       o.sort(function(x, y) { return key[x] < key[y] ? -1 : (key[x] > key[y] ? 1 : x - y); });
       return (ctKeys[k] = o);
     }
-    function ctVisible() {   // the rows that pass the boxes and hold every search word, in the sort order
-      var words = (cmpSearch.value || "").toUpperCase().split(/[ ,;]+/).filter(Boolean), tick = CT_NOLVL, out = [], hidden = 0;
-      ctLevels.forEach(function(a, i) { if (ctTicked[a]) tick |= 1 << i; });
+    function ctPlateHit(r, mP, mV, set) {   // a hit (or tested-target experiment) of the row's batch on a plate of set, of a ticked kind and level
+      var L = r.t ? r.t[3] : [];
+      for (var j = 0; j < L.length; j++) {
+        var pl = L[j], v;
+        if (!set[pl[0]] || (pl[5] || r.t[0]) !== r.mbid) continue;
+        v = isValidationPlate(pl[0]);
+        if ((!pl[6] || (pl[11] && v)) && (ctLevelBit(pl[3]) & (v ? mV : mP))) return true;
+      }
+      return false;
+    }
+    function ctPlateKey() {   // the Explorer plates of the box ("" when it is off); the label shows their count
+      var on = Object.keys(ticked).filter(function(p) { return ticked[p]; });
+      cmpPlN.textContent = " (" + on.length + ")";
+      return cmpPl.checked ? on.join("|") : "";
+    }
+    function ctDatePlates(d) {   // the plates of a date block (no validation plate)
+      var D = window.__PLATE_DATES__ || {};
+      return Object.keys(ticked).filter(function(p) { return D[p] === d && !isValidationPlate(p); });
+    }
+    function ctNameList() {   // the names to pin: genes, batches, compounds, plates and plate dates (built once)
+      if (ctNames) return ctNames;
+      var seen = {}, D = window.__PLATE_DATES__ || {}, out = [];
+      var add = function(t, v) { if (v && !seen[t + ":" + v]) { seen[t + ":" + v] = 1; out.push({t: t, v: v, u: v.toUpperCase()}); } };
+      ctRows.forEach(function(r) { add("gene", r.gene); add("mb", r.mbid); });
+      ctRows.forEach(function(r) { if (!seen["mb:" + r.cmp]) add("cmp", r.cmp); });
+      Object.keys(ticked).forEach(function(p) { add("plate", p); });
+      Object.keys(D).forEach(function(p) { if (!isValidationPlate(p)) add("date", D[p]); });
+      return (ctNames = out);
+    }
+    function ctKey(x, q) { return x.t === "date" ? [x.u.replace(/-/g, ""), q.replace(/-/g, "")] : [x.u, q]; }   // a date also as YYYYMMDD
+    function ctSuggest(q) {   // up to 12 names that hold q: the exact name, then the names that start with q, then the rest
+      var Q = q.trim().toUpperCase(), hit = [[], [], []];
+      if (!Q || !ctRows) return [];
+      ctNameList().forEach(function(x) {
+        var k = ctKey(x, Q), i = k[1] ? k[0].indexOf(k[1]) : -1;
+        if (i >= 0) hit[k[0] === k[1] ? 0 : i === 0 ? 1 : 2].push(x);
+      });
+      return hit[0].concat(hit[1], hit[2]).slice(0, 12);
+    }
+    function ctExact(q) {   // the name that q names exactly, in any case
+      var Q = q.trim().toUpperCase();
+      return ctNameList().filter(function(x) { var k = ctKey(x, Q); return k[0] === k[1]; })[0] || null;
+    }
+    function ctChipsDraw() {   // the chip line under the search: Pinned (n), clear, one chip per pinned name
+      cmpChips.style.display = ctChips.length ? "block" : "none";
+      cmpChips.innerHTML = !ctChips.length ? "" : '<span class="pin-hd">Pinned (' + ctChips.length + ') <span class="cmp-clr">clear</span></span>'
+        + ctChips.map(function(c, i) {
+            var tag = c.t === "gene" ? "" : ' <span class="pin-n">' + (c.t === "date" ? "date, " + ctDatePlates(c.v).length + " plates" : CT_KIND[c.t]) + '</span>';
+            return '<span class="pin-chip' + ({mb: " pin-cmp", cmp: " pin-cmp", plate: " pin-pl", date: " pin-pl"}[c.t] || "") + '">'
+                 + rbEsc(c.v) + tag + '<span class="pin-x" data-i="' + i + '">&times;</span></span>';
+          }).join("");
+    }
+    function ctPin(xs) {   // pin names as chips (a name pinned before stays once), then filter again
+      xs.forEach(function(x) { if (!ctChips.some(function(c) { return c.t === x.t && c.v === x.v; })) ctChips.push({t: x.t, v: x.v}); });
+      clearTimeout(ctTimer); ctChipsDraw(); ctRender();
+    }
+    function ctChipSets() {   // the chips by kind; pl = the pinned plates (a date gives its plates), null without one
+      var s = {n: ctChips.length, gene: {}, mb: {}, cmp: {}, pl: null};
+      ctChips.forEach(function(c) {
+        if (c.t !== "plate" && c.t !== "date") { s[c.t][c.v] = 1; return; }
+        s.pl = s.pl || {};
+        (c.t === "date" ? ctDatePlates(c.v) : [c.v]).forEach(function(p) { s.pl[p] = 1; });
+      });
+      return s;
+    }
+    function ctVisible() {   // the rows that pass the boxes, match a chip and hold every search word, in the sort order
+      var words = (cmpSearch.value || "").toUpperCase().split(/[ ,;]+/).filter(Boolean), tick = 0, out = [], hidden = 0;
+      Object.keys(ctTicked).forEach(function(a) { if (ctTicked[a]) tick |= ctLevelBit(a); });
       var k = ctSort.k, txt = ["mbid", "gene", "nx", "cm"].indexOf(k) >= 0, order = txt ? ctTextOrder(k) : ctOrderDef;
-      var mP = cmpPrim.checked ? tick : 0, mV = cmpVal.checked ? tick : 0, wD = cmpDv.checked;
+      var mP = cmpPrim.checked ? tick : 0, mV = cmpVal.checked ? tick : 0, wD = cmpDv.checked, wPl = cmpPl.checked, cs = ctChipSets();
+      ctPinPl = cs.pl;
       for (var n = 0; n < order.length; n++) {
         var r = ctRows[txt && ctSort.dir < 0 ? order[order.length - 1 - n] : order[n]], ok = true;
         for (var w = 0; w < words.length && ok; w++) ok = r.txt.indexOf(words[w]) >= 0;
         if (!ok) continue;
-        if (((r.aP & mP) || (r.aV & mV)) && (wD || !r.dv) && (!ctHotOn || r.hot)) out.push(r); else hidden++;
+        var mv = r.vt ? mV : 0;   // the validation box keeps only a row with a tick in a validation column
+        r.pv = !!(cs.pl && ctPlateHit(r, mP, mv, cs.pl));   // the batch has a hit on a pinned plate
+        if (cs.n && !(r.pv || cs.gene[r.gene] || cs.mb[r.mbid] || cs.cmp[r.cmp])) continue;
+        if ((wPl ? ctPlateHit(r, mP, mv, ticked) : (r.aP & mP) || (r.aV & mv)) && (wD || !r.dv) && (!ctHotOn || r.hot)) out.push(r);
+        else hidden++;
       }
       if (k !== null && !txt) {   // a status column: ticks, hourglasses, crosses, empty cells (a second click: reversed)
         var g = [[], [], [], []];
@@ -2970,13 +3091,16 @@ _INTERFACE_INJECT = '''
       ix.forEach(function(i) {
         var e = UBI.exp[i];
         h += '<div class="vcell"><div class="vlabel">' + rbEsc(e[1]) + '</div><div class="uwrap" data-g="' + rbEsc(r.gene) + '">'
-           + '<object class="vobj" type="image/svg+xml" data="' + UBI.base + '/' + e[0] + '" data-ufn="' + e[0] + '"></object></div></div>';
+           + '<object class="vobj" type="image/svg+xml" data="' + UBI.base + '/' + e[0] + '" data-ufn="' + e[0] + '"></object>'
+           + '<span class="vdl" title="Save this plot as PNG">' + VDL_ICON + '</span></div></div>';
       });
       return h + '</div>';
     }
-    function ctDetailHtml(r) {   // the volcanoes of the ticked plate kinds; the ubiquitinomics plots of the batch (if any) under them
-      var wP = cmpPrim.checked, wV = cmpVal.checked;
-      var vps = r.t ? r.t[3].filter(function(pl) { return isValidationPlate(pl[0]) ? wV : wP; }) : [];
+    function ctDetailHtml(r) {   // the volcanoes of the ticked plate kinds ("validation" also the primary ones; Explorer / pinned plates); the ubiquitinomics plots under them
+      var wP = cmpPrim.checked, wV = cmpVal.checked, wPl = cmpPl.checked;
+      var vps = r.t ? r.t[3].filter(function(pl) { return (isValidationPlate(pl[0]) ? wV : wP || wV) && (!wPl || ticked[pl[0]]); }) : [];
+      var vpin = r.pv ? vps.filter(function(pl) { return ctPinPl[pl[0]]; }) : [];
+      if (vpin.length) vps = vpin;   // a row that matched through a pinned plate: only those plates
       var v = vps.length ? volcanoHtml(r.t, vps, r.gene, r.cmp) : "", u = ubiHtml(r);
       return '<tr class="cmp-detail" data-i="' + r.i + '"><td colspan="' + ctSpan + '">'
            + ((v || u) && VPOS ? vsearchHtml() : '')
@@ -2998,7 +3122,7 @@ _INTERFACE_INJECT = '''
       wireVolcanoes(tr);
     }
     function ctRender(keepPage) {   // keepPage: a page change only (the same rows)
-      if (!keepPage || !ctLast) { ctLast = ctVisible(); ctPage = 0; }
+      if (!keepPage || !ctLast) { ctLast = ctVisible(); ctPage = 0; ctPlKey = ctPlateKey(); }
       var rows = ctLast.rows, pages = Math.max(1, Math.ceil(rows.length / ctSize)), html = "";
       ctPage = Math.min(Math.max(0, ctPage), pages - 1);
       rows.slice(ctPage * ctSize, (ctPage + 1) * ctSize).forEach(function(r) {
@@ -3059,18 +3183,64 @@ _INTERFACE_INJECT = '''
       if (td && !td.contains(e.relatedTarget)) cmpImg.style.display = "none";
     });
     cmpScroll.addEventListener("scroll", function() { cmpImg.style.display = "none"; });
-    cmpSearch.addEventListener("input", function() { clearTimeout(ctTimer); ctTimer = setTimeout(function() { ctRender(); }, 150); });
+    function ctAcDraw() {   // the suggestions under the search
+      var q = (cmpSearch.value || "").trim();
+      ctAcData = ctSuggest(q); ctAcAct = -1;
+      cmpAc.style.display = q ? "block" : "none";
+      cmpAc.innerHTML = !q ? "" : !ctAcData.length ? '<div class="ac-empty">no name to pin; the text filters the rows</div>'
+        : ctAcData.map(function(x, i) {
+            return '<div class="ac-item" data-i="' + i + '">' + rbEsc(x.v) + (x.t === "gene" ? "" : ' <span class="ac-tag">' + CT_KIND[x.t] + '</span>') + '</div>';
+          }).join("");
+    }
+    cmpSearch.addEventListener("input", function() { ctAcDraw(); clearTimeout(ctTimer); ctTimer = setTimeout(function() { ctRender(); }, 150); });
+    cmpSearch.addEventListener("keydown", function(e) {   // arrows choose a suggestion, Enter pins it, Escape clears the text
+      var items = cmpAc.querySelectorAll(".ac-item");
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        ctAcAct = Math.max(0, Math.min(items.length - 1, ctAcAct + (e.key === "ArrowDown" ? 1 : -1)));
+        items.forEach(function(d, i) { d.classList.toggle("active", i === ctAcAct); });
+      } else if (e.key === "Enter") {
+        var x = ctAcData[ctAcAct] || ctExact(cmpSearch.value) || ctAcData[0];
+        if (x) { e.preventDefault(); cmpSearch.value = ""; ctAcDraw(); ctPin([x]); }
+      } else if (e.key === "Escape") { cmpSearch.value = ""; ctAcDraw(); ctRender(); }
+    });
+    cmpAc.addEventListener("mousedown", function(e) {
+      var d = e.target.closest(".ac-item"); if (!d) return;
+      e.preventDefault();
+      var x = ctAcData[+d.getAttribute("data-i")]; cmpSearch.value = ""; ctAcDraw(); ctPin([x]);
+    });
+    document.addEventListener("click", function(e) { if (e.target !== cmpSearch && !cmpAc.contains(e.target)) cmpAc.style.display = "none"; });
+    cmpSearch.addEventListener("paste", function(e) {   // a pasted list pins every name that it names (exact name, any case)
+      var t = e.clipboardData.getData("text").trim(), got = {}, miss = [];
+      if (!/[^\\w.\\-]/.test(t) || !ctRows) return;   // one name: the suggestions, as typed
+      e.preventDefault();
+      t.split(/[^\\w.\\-]+/).filter(Boolean).forEach(function(q) {
+        var x = ctExact(q);
+        if (x) got[x.t + ":" + x.v] = x; else if (miss.indexOf(q) < 0) miss.push(q);
+      });
+      var xs = Object.keys(got).map(function(k) { return got[k]; });
+      if (xs.length) ctPin(xs);
+      cmpAc.innerHTML = '<div class="ac-empty">' + xs.length + ' of ' + (xs.length + miss.length) + ' pinned'
+                      + (miss.length ? ' · not found: ' + rbEsc(miss.join(", ")) : '') + '</div>';
+      cmpAc.style.display = "block";
+    });
+    cmpChips.addEventListener("click", function(e) {
+      if (e.target.classList.contains("cmp-clr")) ctChips = [];
+      else if (e.target.classList.contains("pin-x")) ctChips.splice(+e.target.getAttribute("data-i"), 1);
+      else return;
+      ctChipsDraw(); ctRender();
+    });
     cmpActs.addEventListener("change", function(e) {
       if (e.target.type !== "checkbox") return;
       ctTicked[e.target.value] = e.target.checked; ctRender();
     });
     document.querySelector("#cmp-view .cmp-an").addEventListener("click", function(e) {
       var a = e.target.getAttribute("data-a"); if (!a) return;
-      ctLevels.forEach(function(l) { ctTicked[l] = a === "all"; });
+      Object.keys(ctTicked).forEach(function(l) { ctTicked[l] = a === "all"; });
       cmpActs.querySelectorAll("input").forEach(function(b) { b.checked = a === "all"; });
       ctRender();
     });
-    [cmpPrim, cmpVal, cmpDv].forEach(function(b) { b.addEventListener("change", function() { ctRender(); }); });
+    [cmpPrim, cmpVal, cmpDv, cmpPl].forEach(function(b) { b.addEventListener("change", function() { ctRender(); }); });
     cmpHot.addEventListener("click", function(e) {   // a click on a segment picks it; a click on the border flips
       var seg = e.target.closest(".seg");
       ctHotOn = seg ? seg.getAttribute("data-hot") === "1" : !ctHotOn;
@@ -3095,11 +3265,12 @@ _INTERFACE_INJECT = '''
       if (!ctRows) ctBuild();
       var t = volPinIdx !== null && fullArr ? fullArr[volPinIdx] : null, key = t ? t[0] + "|" + currentGene : "";
       if (key && key !== ctCarry) {
-        ctCarry = key; cmpSearch.value = t[0] + " " + currentGene; ctOpen = {};
+        ctCarry = key; cmpSearch.value = t[0] + " " + currentGene; ctOpen = {}; ctChips = []; ctChipsDraw();
         ctRows.forEach(function(r) { if (r.cmp === t[0] && r.gene === currentGene) ctOpen[r.i] = 1; });
         ctRender();
       }
       else if (!ctDrawn) ctRender();
+      else if (ctPlateKey() !== ctPlKey) ctRender();   // the box or its Explorer plates changed since the last render
       else { placeRings(); refreshStems(); }   // the open rows were hidden: place their rings and hover points again
     }
     tabEls.forEach(function(el) { el.addEventListener("click", function() { showTab(el.getAttribute("data-tab")); }); });
@@ -4212,6 +4383,7 @@ _INTERFACE_INJECT = '''
         var f = s.filters || {};
         applyGroup(ticked, document.getElementById("pf-boxes"), f.plates); refreshPlateParents();
         syncPlateUIHook();   // validation stem boxes have no value= attr; sync them from `ticked`
+        if (typeof s.cmpPlates === "boolean") cmpPl.checked = s.cmpPlates;
         applyGroup(tickedAct, document.getElementById("af-boxes"), f.activity);
         applyGroup(tickedDep, document.getElementById("df-boxes"), f.depmap);
         applyGroup(tickedConf, document.getElementById("cn-boxes"), f.confidence);
@@ -4231,6 +4403,7 @@ _INTERFACE_INJECT = '''
         recolor3d();                              // re-run the mask (filters+hidden+ranges) + labels + count
         if (typeof s.mode2d === "boolean") setMode2DHook(s.mode2d);
         if (s.camera) { try { Plotly.relayout(gd, {"scene.camera": s.camera}); } catch (e) {} }
+        if (ctDrawn && document.body.classList.contains("tab-cmp")) ctShow();   // the open Compound tab takes the new plates
       }
 
       function sfname() {
@@ -4272,12 +4445,13 @@ _INTERFACE_INJECT = '''
       var linkBtn = document.getElementById("sess-link-btn");
       var note = document.getElementById("sess-note");
       var enc = function(a) { return (a || []).map(encodeURIComponent).join(','); };
-      var dec = function(s) { return s ? s.split(',').map(decodeURIComponent).filter(Boolean) : []; };
+      var dec = function(s) { return s ? s.split(',').map(function(x) { return decodeURIComponent(x).trim(); }).filter(Boolean) : []; };
 
       function buildHash() {
         var on = Object.keys(ticked).filter(function(p) { return ticked[p]; });
         var parts = [];
         if (on.length)              parts.push('p='  + enc(on));
+        if (on.length && !cmpPl.checked) parts.push('cp=0');   // the Compound tab "Explorer plates" box is off
         if (pinnedGenes.length)     parts.push('pg=' + enc(pinnedGenes));
         if (pinnedCompounds.length) parts.push('pc=' + enc(pinnedCompounds));
         if (hiddenGenes.length)     parts.push('hg=' + enc(hiddenGenes));
@@ -4292,12 +4466,12 @@ _INTERFACE_INJECT = '''
 
       // Plates that one link entry names, by the SHOW_PLATE rule: YYYYMMDD (or YYYY-MM-DD) = the date block
       // (its non-validation plates); validationYYYYMMDD = the validation stems whose earliest plate date it
-      // is; validation = all validation plates; any other entry = that plate name.
+      // is; validation = all validation plates; any other entry = that plate name, in any case.
       function linkPlates(entry) {
         var dates = window.__PLATE_DATES__ || {}, all = Object.keys(ticked);
         if (/^validation$/i.test(entry.replace(/[\\s+]/g, ''))) return all.filter(isValidationPlate);
         var m = entry.replace(/[\\s+]/g, '').match(/^(validation[-_]?)?(\\d{4})-?(\\d{2})-?(\\d{2})$/i);
-        if (!m) return Object.prototype.hasOwnProperty.call(ticked, entry) ? [entry] : [];
+        if (!m) return all.filter(function(p) { return p.toUpperCase() === entry.toUpperCase(); });
         var d = m[2] + '-' + m[3] + '-' + m[4], first = {};
         if (!m[1]) return all.filter(function(p) { return !isValidationPlate(p) && dates[p] === d; });
         all.filter(isValidationPlate).forEach(function(p) {   // validation stem -> its earliest plate date
@@ -4333,6 +4507,7 @@ _INTERFACE_INJECT = '''
           if (Object.keys(want).length) {   // nothing matched -> keep the default plates, not an empty view
             var plates = {}; Object.keys(ticked).forEach(function(p) { plates[p] = !!want[p]; });
             sess.filters = {plates: plates};
+            sess.cmpPlates = !/^(0|false|off|no)$/i.test(q.cp || '');   // the Compound tab "Explorer plates" box; cp=0 unticks it
           }
           if (note) note.textContent = miss.length ? "link: no plate for " + miss.join(", ") : "";
         }
@@ -4441,7 +4616,7 @@ def plot_3d_interface(
     z_fit_pad=None,   # with range_sliders: z axis top = the highest shown gene + this part of the z span; None -> all genes
     dev_path=None,    # URL path of the dev site (e.g. '/dev/Px_interface/'): the page shows a DEV tag there only
     compound_table=None,   # Compound tab rows: df (molecule_batch_id, gene, compound + the report columns); None -> an empty table
-    compound_table_columns=('Primary', 'WT', 'KO_1', 'KO_2', 'BIND_1', 'BIND_2', 'UBI', 'MLN', 'SHARED'),   # Compound tab status columns, in order: a REPORT_STATUS_COLUMNS name (any case) from the report, else from the plates
+    compound_table_columns=('Primary', 'WT', 'KO_1', 'KO_2', 'BIND_1', 'BIND_2', 'UBI', 'SHARED'),   # Compound tab status columns, in order: a REPORT_STATUS_COLUMNS name (any case) from the report, else from the plates
     compound_table_page_size=100,   # Compound tab: rows per page
     hot_targets=None,   # Compound tab Targets toggle: the hot-target genes (any case); none in the page -> no toggle
     ubi_experiments=None,   # Compound tab Ubiquitinomics plots: Px_interface.ubi_experiments rows; None -> no section
@@ -4449,6 +4624,7 @@ def plot_3d_interface(
     ubi_dir=None,           # folder of the plot images + site files (write_ubi_plots); None -> no section
     png_dpi=300,   # Explorer PNG exports (modebar camera, PNG button): pixels per inch, at the on-screen size
     activity_defaults=None,
+    activity_no_level=True,   # Compound tab: the "no level" Activity box starts ticked
     control_genes=(),
     control_compounds=(),
     control_default_on=True,   # control-compound tickbox starts checked (controls shown)
@@ -5861,6 +6037,7 @@ def plot_3d_interface(
             'window.__VALIDATION_SUFFIXES__ = ' + _jsp([str(s) for s in (plate_validation_suffixes or [])]) + ';\n'
             'window.__ACTIVITIES__ = ' + _jsp(list(all_activities)) + ';\n'
             'window.__ACTIVITY_DEFAULTS__ = ' + (_jsp(_act_def) if _act_def else 'null') + ';\n'
+            'window.__ACTIVITY_NO_LEVEL__ = ' + _json.dumps(bool(activity_no_level)) + ';\n'
             'window.__CONTROL_COMPOUNDS__ = ' + _jsp([str(c) for c in (control_compounds or [])]) + ';\n'
             'window.__CONTROL_DEFAULT_ON__ = ' + _json.dumps(bool(control_default_on)) + ';\n'
             'window.__CONTAMINANT_COMPOUNDS__ = ' + _jsp([str(c) for c in (contaminant_compounds or [])]) + ';\n'
@@ -8168,9 +8345,12 @@ def cdd_pair_value(exp, cdd, col, agg, batch_col='MoleculeBatchID', plate_col='M
     """
     Give each experiment the CDD ``col`` value of its (batch, plate) pair, as ``agg`` of the CDD rows of
     the pair (``'max'`` for the date). When the plate name differs from the CDD one, use the Pw plate that
-    the name holds (``DGN_A1_Pw150`` -> ``Pw150``, ``Pw144VMBIND`` -> ``Pw144``). An experiment with no pair
-    gets NaN. There is no batch-only fallback: a batch that Evotec screened can come back on a Serac plate
-    that CDD does not list yet, and the batch would then give it the wrong value. The same function as in MS_ML.
+    the name holds (``DGN_A1_Pw150`` -> ``Pw150``, ``Pw144VMBIND`` -> ``Pw144``), then the DG plate at the
+    start of the name (``DG45VDA01KO`` / ``DG45VD_A01_KO`` -> ``DG45_A01``, ``DG38_A01_Pw193`` -> ``DG38_A01``;
+    user decision 2026-12-09: CDD lists the batch of a DG validation experiment only on its primary DG plate,
+    and lists some batches of a DG primary plate only under the DG name). An experiment with no pair gets NaN. There is no batch-only fallback: a batch that Evotec screened can come back on a Serac plate
+    that CDD does not list yet, and the batch would then give it the wrong value. The function of MS_ML, plus
+    the DG plate (MS_ML has only the Pw plate).
 
     :param df exp: one row per experiment, with ``batch_col`` and ``plate_col``.
     :param df cdd: :func:`cdd_px_sources` output.
@@ -8182,7 +8362,10 @@ def cdd_pair_value(exp, cdd, col, agg, batch_col='MoleculeBatchID', plate_col='M
     """
     pair = cdd.groupby(['molecule_batch_identifier', 'plate'])[col].agg(agg)
     find = lambda plates: pd.Series(list(zip(exp[batch_col], plates)), index=exp.index, dtype=object).map(pair)
-    return find(exp[plate_col]).fillna(find(exp[plate_col].astype(str).str.extract(r'(Pw\d+)', expand=False)))
+    name = exp[plate_col].astype(str)
+    dg = name.str.extract(r'^(DG\d+)(?:VD)?_?([A-H]\d{2})')
+    return (find(exp[plate_col]).fillna(find(name.str.extract(r'(Pw\d+)', expand=False)))
+            .fillna(find(dg[0].str.cat(dg[1], sep='_'))))
 
 
 def fbx_dates(px_dates, report=None, cdd=None, verbose=True):

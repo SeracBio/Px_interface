@@ -28,7 +28,7 @@ flowchart TB
 
         subgraph VPC["VPC - private range"]
             subgraph PRIVSN["Private subnets (2 AZs)"]
-                EC2["EC2 t3.micro (fixed private IP) - Amazon Linux 2023<br/>NO public IP<br/>nginx: HTTPS + Basic Auth, serves /Px_interface/<br/>IMDSv2, encrypted gp3 root"]
+                EC2["EC2 t3.micro (fixed private IP) - Amazon Linux 2023<br/>NO public IP<br/>nginx: HTTPS + login page (session cookie), serves /Px_interface/<br/>IMDSv2, encrypted gp3 root"]
                 E1["VPC endpoint: ssm"]
                 E2["VPC endpoint: ssmmessages"]
                 E3["VPC endpoint: ec2messages"]
@@ -110,8 +110,9 @@ sequenceDiagram
     U->>FG: GET https://<internal-hostname>/Px_interface/
     FG->>VPN: encrypt + send through IPsec tunnel
     VPN->>EC2: deliver inside the VPC private subnet
-    EC2-->>U: 401 - Basic Auth challenge
-    U->>EC2: serac_user + shared password
+    EC2-->>U: 302 - to the login page /login (no session cookie)
+    U->>EC2: POST /login - serac_user + shared password (1Password fills it)
+    EC2-->>U: 303 - session cookie, back to /Px_interface/
     EC2-->>U: 200 - Serac_Px_interface.html (self-signed TLS, via tunnel)
 ```
 

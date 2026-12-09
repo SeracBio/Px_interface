@@ -35,6 +35,8 @@ PX_DATES: data/PX_dates.csv        # experiment -> compound batch, plate, date (
 PX_ARCHIVE_DIR: data/px_archive    # the Dropbox FBX rows of the experiments that the database lacks (+ the MS score of the glues-only ones)
 PX_DATES_FROM_CDD: true            # rds: a database experiment that PX_DATES does not date takes the CDD 'Date' (batch date)
                                    # of its (batch, plate) pair, and its new plate that day; absent / false = skip it
+PX_KEEP_UNDATED: true              # rds: also keep a database experiment that no source dates; a plate with no date shows in the
+                                   # "(no date)" block (primary) or the validation block; absent / false = skip it
 CDD_PX_PROTOCOL: 121861            # CDD protocol 'MSData - Proteomics activities' (fn.cdd_px_sources, GET only)
 
 # Files
@@ -47,9 +49,8 @@ SRB_PNG_DIR: /home/gtamo/Px_interface/data/srb_png
 DOWNLOADS: /mnt/c/Users/gtamo/Downloads
 GTLOCAL: /mnt/c/Users/gtamo/Desktop/GT/SERAC/
 
-# Compound structure PNGs (data.download_cdd_pngs) — refresh SRB_PNG_DIR from CDD Vault.
+# Compound structure PNGs (data.download_cdd_pngs) — download the library PNGs that SRB_PNG_DIR does not have, from CDD Vault.
 CDD_VAULT: 7108                  # CDD Vault numeric id
-CDD_SEARCH: 23196193            # saved-search id for the SRB library (the numeric prefix of the search URL)
 CDD_TOKEN_FILE: ~/.cdd_token     # local file holding the CDD API token on one line
 
 RAW_PROTEOMICS_PATH: /home/gtamo/MS_ML/data/MS/20260424_Proteomics_Database_CSV_Export.csv
@@ -101,7 +102,7 @@ VALIDATION_PLATE_SUFFIXES:         # plate-name suffixes forming a validation st
 # Compound tab (2026-11-12): the status columns, in this order. Primary = a primary-screen experiment of the
 # compound for the gene; each other name = a validation plate with that suffix (same batch). A suffix that is
 # not in VALIDATION_PLATE_SUFFIXES (UBI for now) shows a red cross until its plates exist and you add it there.
-COMPOUND_TABLE_COLUMNS: [Primary, WT, KO_1, KO_2, BIND_1, BIND_2, UBI, MLN, SHARED]   # Compound tab status columns, in order: Primary + MLN from the plates; the others from px_fbx_glues_report
+COMPOUND_TABLE_COLUMNS: [Primary, WT, KO_1, KO_2, BIND_1, BIND_2, UBI, SHARED]   # Compound tab status columns, in order: Primary from the plates; the others from px_fbx_glues_report
 COMPOUND_TABLE_PAGE_SIZE: 100        # Compound tab: rows per page
 UBI_REPORT_TABLE: px_ubiquitinomics_glues_report   # Compound tab Ubiquitinomics plots (PX_SOURCE rds): the report, one row per experiment + Molecule-Batch ID + time point; empty -> no section
 UBI_SITES_TABLE: px_ubiquitinomics                 # the sites of the report experiments (logfc, se_coeff, significant)
@@ -109,6 +110,8 @@ VOLCANO_TARGET_ADJP: 0.05          # validation volcano (report targets): a targ
 FBXO31_INDEPENDENT_TICKED: false   # false -> the "FBXO31 independent" target box starts UNticked (those genes
                                    # hidden on load, still toggle-able); true -> both validation boxes ticked
 ACTIVITY_DEFAULTS: [Single, Low]   # Activity boxes (compound filters) ticked on load; empty -> all ticked
+ACTIVITY_NO_LEVEL: true            # Compound tab "no level" Activity box ticked on load (a hit with no activity in its report,
+                                   # or a tested target with no experiment in the page); false -> unticked, those rows hidden
 DEPMAP_DEFAULTS: []                # DepMap-dependency boxes (target filters) ticked on load, e.g. [Selective, Non-essential];
                                    # empty -> all (Pan-essential, Selective, Non-essential, Other, (no data))
 CONF_DEFAULTS: []                  # Confidence boxes ticked on load, e.g. [High, Med]; empty -> all ticked

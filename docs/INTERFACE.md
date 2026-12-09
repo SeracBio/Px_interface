@@ -54,7 +54,7 @@ Three classes: **`PARAMS`** (reads `config.yaml`), **`DATA`** (loads raw inputs)
 | Step | Method | What it produces |
 |---|---|---|
 | Load | `DATA.load_new_df` / `load_old_df` / `load_chemical_lib_df` | `df_raw`, `MS`, `FBX_MEASURE/MSSCORE/REPORT`, `serac_df`, `target2R2_df`, `uc2compound`. Tranches are auto-discovered by their FBX_REPORT, with one listing per folder (`TRANCHE_CSVS`; `params.dbx_glob` / `params.dbx` stream from Dropbox with rclone on the cluster). With `PX_SOURCE: rds`, `load_rds_fbx` reads the Px database + `PX_ARCHIVE_DIR` instead, and `combine_datasets` takes the plate dates from `PX_DATES`; a tranche may **omit a kind** (validation-only: MEASURE+REPORT, no MSSCORE) — `_fbx_csv` returns `None` and `_load_fbx` skips it (with a `> note:` line). A tranche may also **omit the `plate` column** — `_ensure_plate` reconstructs it from the uniquecontrast (`…_complement_Pw144VM_BIND` → `Pw144VMBIND`) |
-| PNGs (opt-in) | `DATA.download_cdd_pngs` | refreshes `SRB_PNG_DIR` from CDD Vault when `UPDATE_PNGS` is true (resume-safe; no-op otherwise) |
+| PNGs (opt-in) | `DATA.download_cdd_pngs` | downloads from CDD Vault the library PNGs that `SRB_PNG_DIR` does not have, when `UPDATE_PNGS` is true (no-op otherwise) |
 | Combine | `OUTPUT.combine_datasets` | `measure`, `mscore` (both per-compound, one row per (gene,uniquecontrast)), `report`, `plate2date` — FBX wins on shared uniquecontrasts |
 | Validation lists | `OUTPUT.get_de_validated` | `validated_targets`/`devalidated_targets`, `validated_compounds`/`devalidated_compounds` (FBXO31 ligase-dependent vs not) |
 | Render inputs | `OUTPUT.get_iface` | **the render inputs** — `iface_df`, `compounds_df`, `meas`, `compound_table`, `plate2date` |
@@ -82,7 +82,8 @@ Three classes: **`PARAMS`** (reads `config.yaml`), **`DATA`** (loads raw inputs)
   negative result. The key is the contrast, so each batch of a compound (e.g. `-001` and `-002`) shows.
   These rows also have `is_completion=True` (not a hit: no export, no dot size, no MS-slider filter).
 - **`meas`** — the volcano source (unified `measure`, noisy plates dropped, 0.0 p-values floored).
-- **`plate2date`** — `{plate: date}` for the date-nested Plates filter.
+- **`plate2date`** — `{plate: date}` for the date-nested Plates filter. A plate with no date is not in it
+  (`PX_KEEP_UNDATED`, or a plate name that differs from the `PX_DATES` name).
 - **`compound_table`** (2026-11-12) — the rows of the Compound tab: one per (`molecule_batch_id`, gene) that
   a validation report names in `target` (`tested_target_pairs`, on the validation plates only). The batch id
   comes from the `compounds_df` rows of the contrast, so a contrast with no panel row gives no row. Saved as
@@ -303,7 +304,9 @@ rounded to step multiples, so round handle values land **exactly** — MS step =
   position and the image's y-max), and "not measured: …" for genes the image lacks.
 - **Download** `.vdl` (top right of each `.vwrap`): `saveVolcanoPng` draws the title (`volTitle`: the stem
   label + the cell label), the base image, the ring and the pins on a 1080 px canvas, then `saveBlob`.
-  On `file://` the canvas is tainted, so it opens the image instead.
+  On `file://` the canvas is tainted, so it opens the image instead. Each ubiquitinomics plot (`.uwrap`) has the
+  same icon (`VDL_ICON`, 2026-12-09): title line 2 starts with `Ubiquitinomics · `, and the canvas gets the sites
+  of `ubiMarks`, which `placeUbi` also uses (the row's gene in red, then the pinned genes; "no site: …").
 - The document key handler ignores keys typed in an `<input>` (no paging while typing in a search box), and all
   keys while the Compound tab shows.
 - **Shared volcano code (2026-11-12).** `volcanoHtml(t, vps, gene, cmp)` builds the stems and the stacked
@@ -349,8 +352,13 @@ rounded to step multiples, so round handle values land **exactly** — MS step =
   empty); `nx` / `cm` (Next step, Comment) sort as text through `ctTextOrder`, with the empty cells last.
 - **Filter area** (2026-11-12): the Plates boxes `#cmp-prim` / `#cmp-val` (they replace the Rows boxes
   "tested targets" / "significant pairs", user decision 2026-11-12) and the Activity boxes `#cmp-acts` (start as
-  `__ACTIVITY_DEFAULTS__`) with "all" / "none": `ctVisible` keeps a row when `(aP & mP) || (aV & mV)`, where
-  `mP` / `mV` = the ticked level bits plus `CT_NOLVL` when its Plates box is ticked, else 0, and when the
+  `__ACTIVITY_DEFAULTS__`; the last box, "no level", is `ctTicked[""]` and starts as `__ACTIVITY_NO_LEVEL__`, user
+  request 2026-12-09) with "all" / "none" (they set every key of `ctTicked`): `ctVisible` keeps a row when
+  `(aP & mP) || (aV & mv)`, where `mP` / `mV` = `tick` (the `ctLevelBit` of each ticked key, so `CT_NOLVL` only when
+  "no level" is ticked) when its Plates box is ticked, else 0, and `mv` = `mV` only
+  when `r.vt` (a ✓ in a status column other than Primary: `ctRank(r, j) === 0`; set in `ctBuild`), else 0
+  (user request 2026-12-09: the validation box keeps only the rows with a validation ✓; the primary box still
+  adds its rows; `ctPlateHit` and the pinned-plate test `r.pv` get `mv` too), and when the
   devalidated box `#cmp-dv` is ticked or `r.dv` is 0 (`r.dv` = the compound is in `cmpDevalidatedSet`, the
   Explorer set from `__DEVALIDATED_COMPOUNDS__`; user request 2026-11-12). `#cmp-dv` starts as the Explorer
   "No" box (`__CMP_VALIDATION_DEFAULTS__`, null = ticked); the `.cmp-dv` elements hide when the set is empty.
@@ -370,8 +378,9 @@ rounded to step multiples, so round handle values land **exactly** — MS step =
   computes the passing rows (`ctVisible`, cached in `ctLast`) and goes to page 1; `ctRender(true)` (◀ ▶) only
   changes the page. **Open** (the `.fp-caret` arrow): `ctToggle` adds a `tr.cmp-detail` with a search bar and
   the volcanoes of the compound for the gene on the ticked plate kinds (`ctDetailHtml`: `volcanoHtml` with the
-  rows of `t[3]` that `isValidationPlate` puts in a ticked kind; so "validation" alone has no primary-screen lead
-  cell, unlike the Explorer). A stacked (non-stem) label marks a ride-along row "not significant". `ctOpen` keeps
+  rows of `t[3]`: a validation plate when "validation" is ticked, any other plate when "primary" or "validation"
+  is ticked; user request 2026-12-09, so "validation" alone has the primary-screen lead cell, as in the
+  Explorer). A stacked (non-stem) label marks a ride-along row "not significant". `ctOpen` keeps
   the open rows across pages, searches, sorts and box changes (a render draws them again).
 - **Structure popup** `#cmp-img`: a `mouseover` on `td.cmp-mb` shows `ctImgHtml(r.cmp)` (`ctThumb`; path mode
   `__THUMB_DIR__/<key>.png`, else base64; "(no structure)" without an image) right of the cell, kept inside
@@ -582,10 +591,13 @@ while `valCatShown.rest` is false. The `.iface` session does not save `valCatSho
   validation stems in ONE "validation" block with no dates, in plate-number order (`validationGroups`,
   `localeCompare` numeric; 2026-11-04, before: one block per date). A date entry never ticks a validation
   plate. Empty/absent → the single **latest** date only.
-  `build_interface` resolves it via `resolve_plate_defaults(plate2date, SHOW_PLATE, VALIDATION_PLATE_SUFFIXES)`
-  (normalises YYYYMMDD → the `YYYY-MM-DD` form `plate2date` stores) and passes the result as
+  `build_interface` resolves it via `resolve_plate_defaults(plate2date, SHOW_PLATE, VALIDATION_PLATE_SUFFIXES,
+  plates)` (normalises YYYYMMDD → the `YYYY-MM-DD` form `plate2date` stores) and passes the result as
   `plot_3d_interface(plate_defaults=)`. The JS ticks a plate when `plate_defaults` lists it. With no list, all
-  plates except the validation plates start ticked.
+  plates except the validation plates start ticked. `plates` (the panel plates, 2026-12-09) adds the plates with
+  no date (`PX_KEEP_UNDATED`): a date entry never ticks them, and a validation plate with no date ticks with its
+  stem (`validation`, or `validation YYYYMMDD` when another plate of the stem has that first date), as `linkPlates`.
+  The Plates filter shows a primary plate with no date in a "(no date)" block at the end (`buildPlateGroup`).
 - **`VALIDATED_TARGET_FILE`** — optional path to a comma/whitespace-delimited gene list (e.g.
   `data/validated.txt`) that **replaces** the CDD-derived validated (FBXO31-dependent) targets at the
   end of `get_de_validated` (genes upper-cased + deduped). Empty/absent keeps the CDD list. Drives the
@@ -601,6 +613,10 @@ while `valCatShown.rest` is false. The `.iface` session does not save `valCatSho
   name matches a box that is equal to it or starts with it. In Activity, a name matches a box that contains it
   (`Single` → `Single (1)`). Case is ignored. An empty list ticks all boxes. When a key is absent,
   the build uses the earlier fixed values: `[Single, Low]`, `[Selective, Non-essential]`, `[High, Med]`, `[Yes]`.
+- **`ACTIVITY_NO_LEVEL`** (2026-12-09) — the state of the Compound tab "no level" Activity box when the page opens
+  (a hit that has no activity in its report, or a tested target that has no experiment in the page). `true`/absent
+  ticks it, so these rows show. `false` unticks it, so the page hides these rows until you tick it. `build_interface`
+  passes it as `plot_3d_interface(activity_no_level=)`, which injects `__ACTIVITY_NO_LEVEL__`.
 - **`LABELS_ON`** — the state of the Labels eye toggle when the page opens. `true`/absent shows all gene labels.
   `false` shows only the labels of FBXO31-dependent and pinned genes. The toggle still works in the page.
   `build_interface` passes it as `plot_3d_interface(labels_default_on=)`, which injects `__LABELS_DEFAULT_ON__`.
@@ -612,8 +628,8 @@ while `valCatShown.rest` is false. The `.iface` session does not save `valCatSho
 - **`VOLCANO_GENE_SEARCH`** — `true`/absent: the build writes the volcano gene-search files (`gpos/`, about
   250 MB on real data) and `__VPOS__ = {id, genes, axrect, xlim}`; `false`: `__VPOS__ = null` and no search
   bar. `build_interface` passes it as `plot_3d_interface(volcano_gene_search=)`.
-- **`COMPOUND_TABLE_COLUMNS`** (2026-11-12; report columns 2026-12-01) — the status columns of the Compound tab,
-  in order (default `[Primary, WT, KO_1, KO_2, BIND_1, BIND_2, UBI, MLN, SHARED]`). A name in
+- **`COMPOUND_TABLE_COLUMNS`** (2026-11-12; report columns 2026-12-01; no MLN 2026-12-07) — the status columns of
+  the Compound tab, in order (default `[Primary, WT, KO_1, KO_2, BIND_1, BIND_2, UBI, SHARED]`). A name in
   `fn.REPORT_STATUS_COLUMNS` (any case) takes its value from `px_fbx_glues_report`; `Primary` = the primary screen;
   any other name = a validation plate suffix (add a new suffix also to `VALIDATION_PLATE_SUFFIXES` when its plates
   exist; else the plates count as primary-screen plates). Next step and Comment always follow. `build_interface`
@@ -645,10 +661,12 @@ while `valCatShown.rest` is false. The `.iface` session does not save `valCatSho
   legacy RF / `function_enrichment_all` helpers keep their own `n_jobs` args (not on the build path).
 - **Compound PNGs** — thumbnails come from `SRB_PNG_DIR` (real CDD structures; RDKit renders only
   when a PNG is absent). To refresh them, set **`UPDATE_PNGS: true`** and call `data.download_cdd_pngs(params)`
-  before the build: it reuses the CDD Vault API downloader (`~/CDD_Vault_API`, already on `sys.path`) to
-  fetch the saved search `CDD_SEARCH` from vault `CDD_VAULT` using the token in `CDD_TOKEN_FILE`, writing
-  `SRB-XXXXXXX.png` into `SRB_PNG_DIR`. It's **resume-safe** (skips files already on disk), so a normal
-  run only pulls newly-added compounds; leave `UPDATE_PNGS: false` for the common case. PNGs stay local.
+  after `load_chemical_lib_df` and before the build. It takes the library compounds (`serac_df`) that have
+  no PNG in `SRB_PNG_DIR`, finds them by name in vault `CDD_VAULT` (`/molecules?names=`, 100 names a call;
+  CDD removed the saved-search route `/searches/{id}/molecules` in 2026-12), and gives them to the CDD Vault
+  API downloader (`~/CDD_Vault_API`, already on `sys.path`) with the token in `CDD_TOKEN_FILE`. It writes
+  `SRB-XXXXXXX.png` into `SRB_PNG_DIR`. A run asks CDD only for the missing PNGs, so a normal run gets only
+  the new compounds. A molecule that CDD cannot draw stays missing, and the next run tries it again. PNGs stay local.
 - **Build memory** — `MEASURE` is tens of millions of rows (≈65M with the EM_S tranche), so the build is
   RAM-bound. `combine_datasets` downcasts the repeated string columns (`genes`, `uniquecontrast`, `plate`,
   `compound`, `pg`, `source`) of `measure`/`mscore`/`report` to `category` (round-trips through parquet,

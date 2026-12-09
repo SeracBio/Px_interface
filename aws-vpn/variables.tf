@@ -98,6 +98,12 @@ variable "webapp_htpasswd_hash" {
   default     = "serac_user:$2y$10$REPLACEME_RUN_htpasswd_nbB_serac_user_yourpassword"
 }
 
+variable "login_hours" {
+  description = "Hours that one sign-in on the login page of a site (/login, /dev/login) lasts: the session cookie's Max-Age"
+  type        = number
+  default     = 12
+}
+
 # Friendly internal hostname (VPN-only) served via a Route 53 private zone + inbound resolver
 variable "webapp_hostname" {
   description = "Internal DNS name for the interface (private zone; resolves only over the VPN)"

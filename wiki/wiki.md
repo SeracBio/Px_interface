@@ -3,6 +3,300 @@ _Durable, aggregate memory of this repo — read at session start. Aggregate onl
 
 ## Where we are now
 - **Focus:** building the per-gene 3D Px interface (`Serac_Px_interface.html`) via `fn.plot_3d_interface`.
+- **1Password and the site login: research (2026-12-09, STE; user: 1Password with the login popup "did not
+  work"; a colleague proposes a dedicated `/dev/login` page with a fixed login box; research only, no change).**
+  The site has nginx Basic Auth on the full server (`aws-vpn/user_data.sh.tftpl`, `auth_basic` at server level).
+  1Password fills forms in the page, not the browser's sign-in box (staff: the box is not part of the page). Only
+  "Open & Fill" from the toolbar, with the exact protected URL in the item, skips the box (staff, 2025-03-19);
+  filling a box that is already open broke in several 2025 versions (user reports: Chrome, Edge, Firefox).
+  **What 1Password needs on a page** (official developer guide, `1password.dev/web/compatible-website-design`):
+  username and password inputs in one `<form>` with a `method`, unique `id` / `name`, `<label for>`,
+  `autocomplete="username"` / `"current-password"`, a submit button (it calls `element.click()`), no fields that
+  a script adds or removes, no hidden form; `data-1p-ignore` opts out. Support page (2026-10-30): a "Sign in"
+  prompt at the top of a login page, then automatic sign-in; no fill without a user action. Forum answers: no
+  certificate check (the self-signed certificate does not block it). **Implication:** a login page helps only with
+  a cookie login on the server: `/dev/login` without Basic Auth; a small service (Python standard library on
+  AL2023) checks the same `.htpasswd` and sets a signed Secure HttpOnly cookie; nginx `auth_request` on
+  `/dev/Px_interface/`, a missing cookie -> 302 to `/dev/login`. The `auth_request` module in the AL2023 nginx
+  build is not confirmed (`nginx -V`). Dev first; production keeps Basic Auth. **Built (user: "yes please";
+  NOT applied, NOT committed; tests 189 OK; `terraform validate` OK):** no `auth_request` after all: nginx
+  `map $cookie_px_dev $px_dev_ok` (`include /etc/px-login/token.map`) + `if ($px_dev_ok = 0) { return 302
+  /dev/login?next=$request_uri; }`; `location ~ ^/dev/log(in|out)$` -> `px-login` (`aws-vpn/px_login.py`, stdlib,
+  127.0.0.1:8081, `User=nginx`); password check = nginx itself on `127.0.0.1:8082/check` (`auth_basic` +
+  `empty_gif`; `return` would skip the check), so no Python `crypt` (absent in the ML env). Session key: python3
+  `secrets.token_hex(32)` at each boot pass (`/etc/px-login/token` 0640 root:nginx, `token.map` 0600). Cookie
+  `Path=/dev/; Max-Age` = `dev_login_hours` (new variable, default 12) `; Secure; HttpOnly; SameSite=Lax`. The
+  form keeps `location.hash` in `next`; `safe_next` keeps only `/dev/Px_interface/...` without CR/LF. ec2.tf
+  passes `px_login_py = base64gzip(file(...))` and `login_hours`; rendered user data 11,170 B of 16,384.
+  `publish_interface` EC2 check: `401*|302*/login?next=*` (was `= 401`). Apply replaces the EC2
+  (`user_data_replace_on_change`): both sites down a few minutes. AL2023 SELinux is permissive by default.
+  Tests `TestDevLogin` (5). Not tested against the AL2023 nginx build (no local nginx; a podman test needs an
+  image download: asked). **Applied by the user 2026-12-09 14:48 UTC: both sites down.** `nginx -t` on the new EC2:
+  "could not build map_hash, you should increase map_hash_bucket_size: 64" (the 64-character key does not fit the
+  default 64-byte bucket); the boot pass fails and repeats every 15 s, so nginx never starts ("refused to
+  connect"). Fix `map_hash_bucket_size 128;` before the map: `nginx -t` OK on the EC2 with temp copies in /tmp
+  (SSM; the rest of the config and `empty_gif` pass too; nginx.conf has no other map_hash line). Template and
+  `test_user_data` updated. Lesson: test an nginx change with the real nginx build before an apply. **Hot-fix
+  (user: "Option A please", 15:34 UTC):** SSM wrote `/etc/nginx/conf.d/00-map-hash.conf` (`map_hash_bucket_size
+  128;`); the boot pass passed on attempt 8; nginx, px-login active. curl on the EC2: production 401; dev page 302
+  to `/dev/login?next=...` (also with a wrong cookie); form 200 (post, username, current-password, submit); wrong
+  password 401; check server without header 401; logout 303. Sites down about 14:48-15:34 UTC. The next
+  `terraform apply` replaces the EC2 with the fixed template (no `00-map-hash.conf` there): do it at a quiet time.
+  **Second apply (user, 15:48 UTC, fixed template):** the new EC2 has no hot-fix file; the boot pass passed on
+  attempt 1. Times (UTC, CloudTrail + journal): terminate 15:48:53, new EC2 15:49:14, boot pass start 15:49:27,
+  nginx 15:54:59. Sites down about 6 min. Most of it is the S3 copy before nginx starts (production 751 MB, 20,223
+  files; dev 1,009 MB, 27,708 files; about 6 MB/s on the t3.micro). This time increases with the interface size.
+  Only a user data change (template, `px_login.py`, `login_hours`, AMI) replaces the EC2; a publish or a
+  reboot does not. curl checks: the same results as the hot-fix. Not built (options only): start nginx after
+  the production copy; more S3 concurrency; a persistent EBS volume; `px_login.py` outside the user data.
+  User: "It works!" (1Password signs in on `/dev/login`).
+- **Login page look + production login (2026-12-09, STE; user request: the look of `images/AWS_login_edited.pdf`
+  with `images/serac_biosciences_cover.jpeg` and `images/serac_logo_combined_rgb-1200x1081.jpg`; user choices
+  "One upload to S3" and "Production too"; built; tests 189 OK; `terraform validate` OK; **applied by the user:
+  new EC2 launched 19:07 UTC; user: "It works great"**; NOT committed).** The mockup is one raster (Adobe Express, 3059x1328, about 1.95 px per CSS px): white page; the
+  cover photo as a full-width band (height fit, one photo: diff 0.8/2.9 against a scaled copy) with a white strip
+  behind the card; card 300 px fields, about 6/14 px inside, 3 px black border, logo about 46 px wide at the top
+  right. **Built:** `px_login.py` serves both sites from `SITES` (prefix '' production: title "Serac Px
+  interface", home `/Px_interface/`, cookie `px`, Path `/`; prefix `/dev`: "(dev)", `/dev/Px_interface/`,
+  `px_dev`, Path `/dev/`); the same session key for both, separate cookies (a sign-in opens one site only);
+  `safe_next(prefix, url)`, `cookie(prefix, value, seconds)`; `#error:empty` hidden; the page loads
+  `/login/cover.jpg` and `/login/logo.jpg` (fallback: a light blue band, alt "Serac"). Template: `map $cookie_px
+  $px_ok` beside the dev map; `/Px_interface/` gets `auth_basic off` + `if ($px_ok = 0) { return 302
+  /login?next=$request_uri; }`; `location ~ ^(/dev)?/log(in|out)$`; `location /login/ { auth_basic off; }`; the
+  boot pass syncs S3 `login/` to `/var/www/webapp/login/`. The images are too large for the user data (the
+  photo is 6.2 KB even as AVIF q30), so the user uploads them once (`aws s3 cp` x2, `aws-vpn/instructions.md`
+  Step 8); `aws_s3_object` cannot do it (the bucket policy denies GetObject/HeadObject outside the VPC).
+  Variable `dev_login_hours` renamed `login_hours` (not in tfvars). User data 12,218 B of 16,384. Unknown paths
+  keep server-level Basic Auth. Health check and monitoring do not test the 401. Preview: local px_login + headless
+  Chrome (CDP; `websockets` is in the `molscribe` env now, not in `ML`): matches the mockup; production, error and
+  375 px phone views OK. The user applied without the offered `nginx -t` pre-test; the new box works.
+- **Compound tab: a hit with no activity level, drawn as not significant (2026-12-09, STE; user question with a
+  screenshot: a GNAS row of a -001 batch on Pw99 shows with every activity box unticked, and its volcano ring
+  sits inside the ±1 lines; no code change; scratchpad `gnas_check.py`, flags and counts only).** Two causes.
+  (1) The REPORT of that experiment (Pw99, plate date 2026-05-29) has no `activity`, so its hits have no level
+  (`CT_NOLVL`); `ctVisible` always ORs `CT_NOLVL` into `tick`, so no Activity box hides such a hit when its plate
+  kind is ticked (the step 2 rule; changed the same day: the "no level" box, below). Build of 14:34: 1,560 of 423,700 `compounds_df` rows have no level (170
+  experiments, 99 plates); on Pw99, 1 of 46 experiments. (2) That experiment has 3 `meas` rows named GNAS:
+  1 with `significant` 1, |logfc| >= 1, p < 0.05 (the hit row: `compounds_df` takes single rows); 2 not
+  significant. `_volcano_base_svg` merges the rows of a gene (mean logfc, min p, max flag), so the drawn point
+  has |logfc| < 1. The point is not red in any case: `volcano_sig` is 0 on all 3 rows, because the REPORT names
+  a target for this experiment (`volcano_colour`: targets only); the volcano has 1 red gene (8,162 genes, 8,410
+  rows). A target and no activity look like a validation experiment, but "Pw99" has no validation suffix, so the
+  page counts it as a primary plate. Options offered (not built): a "no level" Activity box; a hit rule on the
+  merged gene point (as the volcano draws it); one point per protein row.
+- **Compound tab: a PLCB1 row with every activity box unticked, and a red point labelled "not significant"
+  (2026-12-09, STE; user question with a screenshot: a PLCB1 row of a -002 batch; its open row shows Pw96 "not
+  significant" with a red point inside the ±1 lines; no code change; scratchpad `row_check.py`, `hit_lfc.py`,
+  `plate_rule.py`, `nolevel_plates.py`, flags and counts only).** (1) The row shows for the GNAS cause (1): the
+  batch has 1 hit on a plate without a validation suffix, Pw147 (2026-06-23, the primary-screen attach row), and
+  that REPORT has no `activity` -> `CT_NOLVL`. (2) The red point is not the GNAS cause (2): each experiment has 1
+  PLCB1 row, so no merge. Pw96 is a context row, not a hit: the Pw96 REPORT names PLCB1 as a target. A target
+  colours red at adjpval < 0.05 at any logfc (`volcano_colour`), but the label reads `significant` (0 here).
+  Pw124VDWT shows the same mismatch. (3) The `significant` flag of `meas` does not follow the ±1 lines on all
+  plates; the dashed lines are the `fc_thresh=1.0` default of `_volcano_base_svg`. Build of 14:34: 283,995 of
+  412,358 hit rows (68.9 %) have |logfc| < 1, on 1,388 experiments and 91 of 392 plates (dates 2026-06-23 to
+  2026-08-17). On those 91 plates the median of the smallest hit |logfc| is 0.05, so the flag has almost no logfc
+  limit there. The other 301 plates (2026-04-16 to 2026-10-07) have no hit inside ±1. Pw147 and Pw144VMWT are in
+  the 91; Pw96, Pw124VDWT and Pw99 are not. (4) Plates without a validation suffix: 331 no-level hit rows (46
+  experiments, 38 plates), 179 of them on 16 plates that carry target rows; 20 such plates carry target rows
+  (e.g. Pw94 and Pw96 of 2026-05-29, Pw147), so their REPORTs look like validation REPORTs (a lower bound: a
+  target that is a hit adds no target row). Options offered: a "no level" Activity box (the user chose it; built,
+  next entry); a logfc limit on the hit rule (config); the label "target, not a hit" on a target context row.
+- **Compound tab: the "no level" Activity box (2026-12-09, STE; user request "please let s have a no level
+  activity box then", after the GNAS and PLCB1 questions; built; tests 190 OK; NOT built into the page, NOT
+  published, NOT committed).** The last Activity box, "no level" (`ctTicked[""]`; `ctLevelBit("")` = `CT_NOLVL`),
+  is for a hit that has no activity in its REPORT and for a tested target that has no experiment in the page
+  (`aV = CT_NOLVL`). `ctVisible` builds `tick` from the ticked keys only (`tick = 0`, no forced `CT_NOLVL`), so
+  "none" hides every row. "all" / "none" set every key of `ctTicked`. Start state: config `ACTIVITY_NO_LEVEL`
+  (default `true`, so the page opens as before) -> `plot_3d_interface(activity_no_level=)` ->
+  `__ACTIVITY_NO_LEVEL__`. The Explorer keeps its rule (a plate row with no activity always passes, `!pl[3]`).
+  Changed: functions.py (the box, `ctVisible`, "all" / "none", the injection), Px_interface.py, config, README,
+  `docs/INTERFACE.md` (filter area, config item), tests (`test_compound_table_page`, new
+  `TestFilterDefaults.test_no_level_box_from_config`). Headless check, synthetic pages only, page = a separate
+  node count (scratchpad `ct_nolevel.js`): validation fixture `tmp_vdir/out_test`: load 220, all 428, all but "no
+  level" 423, none 0, only "no level" 5; `ACTIVITY_NO_LEVEL: false` page `tmp/out_filter_defaults`: the box starts
+  unticked, load 215 = the count. Page code only: the build cell `dad5785b`, then the publish cell `5b1e9c4a` (to
+  start the box unticked, set `ACTIVITY_NO_LEVEL: false` and reload the config before the build).
+- **Compound tab: "validation" also shows the primary volcanoes in an open row (2026-12-09, STE; user request
+  "When the validation box is ticked ... show the primary volcanoes even when the primary plates are unticked
+  ... when the primary is ticked but validation not, just show the primary plates"; built; tests 189 OK; NOT
+  built into the page, NOT published, NOT committed).** "primary plates" = the "primary" box of the Plates line.
+  `ctDetailHtml`: a validation plate needs "validation"; any other plate needs "primary" OR "validation"
+  (`isValidationPlate(pl[0]) ? wV : wP || wV`); the Explorer plates box and the pinned plates still restrict.
+  `volcanoHtml` then puts the primary-screen volcano (`pl[10] === 1`) at the left of each validation stem, as in
+  Explorer; other primary plates stack below. The row filter does not change. Validation tooltip, README, INTERFACE.md
+  and the test line updated. **Headless check** (synthetic `tmp_vdir/out_test`, 4 validated rows open; old-rule copy
+  with only that line changed): validation only, old: 6 stems, 12 validation cells, 0 primary; new: + 6 primary-screen
+  lead cells + 1 stacked primary volcano, equal to "both ticked" for 4 of 4 rows; primary only: 5 rows, 5 primary
+  volcanoes, 0 validation (old = new); no JS error (scratchpad `open_row_check.py`). Page code only: the build cell
+  `dad5785b`, then the publish cell `5b1e9c4a`.
+- **Compound tab: the validation box shows only the validated rows (2026-12-09, STE; user request "when the
+  validation box is ticked, can you only show the rows that have the columns ticked? and no row with Primary only
+  ticked?"; user choice "Primary adds its rows"; built; 184 tests OK; headless check OK; NOT in the 08:38 build
+  (functions.py changed at 08:43: re-run the build cell); NOT published, NOT committed).** `ctBuild` sets `r.vt` = a ✓ in a status column other than Primary (`ctRank(r, j) === 0`: a report
+  YES, or the plate bit of a suffix column). `ctVisible` gives the validation kind `mv = r.vt ? mV : 0`, also in
+  `ctPlateHit` and the pinned-plate test `r.pv`. The primary box still adds the rows with a primary hit: both boxes
+  = primary hits + validated rows; untick primary for the validated rows only. A row with only crosses or
+  hourglasses after Primary does not show under validation. **Real build of 2026-12-09 (counts):** 35
+  tested-target rows, all with a YES; about 401,800 hit rows that are not tested targets (395,000 with a primary
+  hit, 7,137 with a validation hit, 6,787 with validation hits only: before, these showed under validation with
+  empty report cells and often a Primary ✓). **Headless check**, fixture page (6 tested targets, codes YYYPNYY x2,
+  YNPNNNN x2, NNNNNNN x2): validation only 4 rows, all with a validation ✓, 0 Primary-only; both 220 = 216 + 4;
+  primary only 216; no JS error (scratchpad `val_box_check.py`). Tests: lines in `test_compound_table_page` and
+  `test_compound_search_chips`. Page code only: the build cell `dad5785b` (`%autoreload`) and the publish cell are
+  enough; no `IFACE_OVERWRITE`.
+- **Compound tab: the Primary column and the primary box use different rules (2026-12-09, STE; user question: a
+  tested-target row with a Primary ✓ leaves when "validation" is unticked; no id; flags and counts; no code
+  change; scratchpad `ct_primary_check.py`).** The column (`pbit` in `ctBuild`) = any primary-plate volcano of the
+  molecule for the gene: any batch, also a not-significant (ride-along) one. The box (`aP`) = a significant
+  primary hit of the row's own batch. The row of the question: its batch has only a WT validation experiment; its
+  Primary ✓ comes from the primary hit of the other batch. All 10 rows of that batch leave with only "primary".
+  **08:38 build:** 10 of 35 tested-target rows have a Primary ✓ but no own primary hit (3: another batch has the
+  hit; 7: only a not-significant primary volcano); hit rows 5,845 of 401,755 (599 / 5,246). With only "primary"
+  and all activity levels: 20 tested-target rows now; 23 with the box per molecule; 30 with the box = the ✓.
+  Options offered: one rule "significant, any batch" for the column and the box; the box follows the ✓; the
+  column per batch; no change. **User decision 2026-12-09: no change** ("Got it, this is fine thank you!"); the
+  open row also keeps all batches of the molecule.
+- **Showing the undated experiments: config `PX_KEEP_UNDATED` built (2026-12-09, STE; user question "can we start
+  showing also experiment that do not have dates? what is the implication for the current visualization?", then
+  user decision "Agreed, please have a new config key PX_KEEP_UNDATED (true/false)"; counts, plate names and dates
+  only; 184 tests OK; config `true`; rebuilt 2026-12-09, data + output 08:31, build 08:38: "429 / 428 database
+  experiments without a date kept" (measure / report), 374 plates mapped, 35 tested-target rows; NOT committed;
+  scratchpad `undated_effect.py`, `undated_ms*.py`).** **Built:** `load_rds_fbx` skips the scope filter when the key is on (absent = false; the
+  print says "kept"); `combine_datasets` is unchanged. `resolve_plate_defaults(..., plates)` gets the panel
+  plates, so `SHOW_PLATE: validation` ticks the validation plates with no date too, as `#Plate=validation` does
+  (on the 2026-12-09 build: 61 -> 63 plates, + `Pw240VD_KO/WT`; `validation 20261006` unchanged at 38). Tests
+  `TestRdsSource.test_keep_undated_experiments`, `TestResolvePlateDefaults.test_undated_plates`. The 5 primary
+  plates with 1 experiment each stay in (user gave no answer on the drop list). **Side finding: plate names that
+  differ by an underscore.** The 2026-12-09 build already has 4 panel plates with no date: `DG41A02Pw290`,
+  `DG41B02Pw192`, `Pw240VD_KO`, `Pw240VD_WT` (1 experiment each; `PX_DATES` dates them as `DG41_A02_Pw290`,
+  `DG41_B02_Pw192`, `Pw240VDKO`, `Pw240VDWT`, 2026-10-06). Of the 34 new plates with no date, 3 match a dated plate
+  without the underscores (`Pw240VD_KO/WT` -> 2026-10-06, `Plate50Pw6` -> 2026-04-29). A plate-name match without
+  underscores is a possible follow-up (not built). **Implications (before the build):** After rule B
+  the build skips 428 database experiments: 18 have no plate in the name (`_with_plate` drops them anyway) and 410
+  have a plate (+5.5% on the 7,498 kept). By plate name, 405 are validation and 5 are primary. **Validation:** 61
+  join 14 plates that have a date (`Pw192VD_KO/WT` 20 + 20 at 2026-10-07; `Pw145VDKO/WT` 3 + 3, `Pw124VD`,
+  `Pw156VD`, `Pw122VDR2`, `DG26VDB01` at 2026-10-06; `Pw144VMKO/WT` at 2026-08-17). 344 sit on 29 plates with no
+  date, mostly `Pw234`-`Pw241` `VD_KO/VD_WT` (about 24 each; main table, so no validation report row, no target
+  and no Compound tab row), plus `DG22VD*`, `DG26VDA02WT`, `Pw122VDKO/WT`, `Pw144VMMLN`, `Pw146VD*`, `Pw173VD*`,
+  `Pw176VDWT`, `Pw241VDKO/WT`. **Primary:** 5 plates with no date and 1 experiment each (`DG37A02`, `Plate50Pw6`,
+  `Plate53`, `Plate56`, `Pw243`): possibly tests or partial uploads. Main-table activity: 76 Silent (`get_iface`
+  drops them); 290 have a significant-down gene. Measure rows +3.3 M (build `meas`: 99.6 M). **Page:** the Plates
+  filter already puts an undated primary plate in a "(no date)" block at the end (`buildPlateGroup`) and every
+  validation plate in the validation block (no dates there). New plates start unticked (`SHOW_PLATE` works by
+  date), so the default view gains only the 19 experiments on the 2026-10-06 stems. **The z axis is global:**
+  `gene_ms_score` takes the highest FBX score of a gene over all experiments, ticked or not. Keep all: 339 of
+  11,359 gene dots rise (median x1.73), 4 change from April-May to FBX, 0 new dots. Keep only the undated
+  experiments on dated plates (rule A, 61): 20 dots rise (median x1.31). A date entry (`#Plate=YYYYMMDD`,
+  `validation YYYYMMDD`) cannot select a plate with no date; a plate name can. To fix with either option:
+  `resolve_plate_defaults` knows only dated plates, so `SHOW_PLATE: validation` misses the undated validation
+  plates that `#Plate=validation` ticks. Code for "keep all": a config key (absent = false) in `load_rds_fbx`;
+  `combine_datasets` needs no change.
+- **Undated database experiments: rule B built (2026-12-09, STE; user decision "let s try with option B please",
+  after two user questions about batches that the interface does not show; no id here; flags, counts, plate names
+  and dates only; 182 tests OK; NOT rebuilt, NOT published, NOT committed).** **Cause:** the build skips a database
+  experiment that `PX_DATES` and the CDD Date do not date (`load_rds_fbx` scope). Batch 1 has 4 validation
+  experiments (WT and KO on `DG45VD_A01` and `DG58VD_A01`). Batch 2 has 1 (WT on `DG58VD_A01`; the database has no
+  KO experiment of it). All 5 have measurements, significant-down genes and a report target. `PX_DATES` does not
+  date them, and CDD lists the two batches only on the primary plates `DG45_A01` and `DG58_A01` (Date 2026-07-24).
+  These two primary plates are in no report table for any compound (`px_fbx_report`, the `_284busy` /
+  `busy_validation` / protac / trim68 / ubr reports, the archive) and have no row in `px_fbx_measure` (full scan):
+  a question for the data owner. Before the rebuild, the page shows the two batches only in `__UBI__`, which no row
+  opens. **Rule B (`fn.cdd_pair_value`):** the exact (batch, plate) pair, then the `PwNN` in the name, then the DG
+  plate at the start of the name (regex `^(DG\d+)(?:VD)?_?([A-H]\d{2})`: `DG45VDA01KO` / `DG45VD_A01_KO` ->
+  `DG45_A01`, `DG38_A01_Pw193` -> `DG38_A01`). Still no batch-only fallback. Test
+  `TestCddDates.test_dg_plate_at_the_start_of_the_name`. **Effect in the real flow** (main + glues + archive report,
+  scratchpad `rule_b_flow.py`): CDD dates 2,451 -> 2,462 experiments (+11, none lost, no day changed), so the line
+  "> RDS report: … database experiments without a date skipped" goes 439 -> 428. +9 validation (`DG45VDA01KO` 1,
+  `DG45VDA01WT` 1, `DG58VDA01KO` 3, `DG58VDA01WT` 4; all 5 of the two batches; day 2026-07-24). +2 primary on
+  `DG38_A01_Pw193`: CDD lists 40 batches of this plate under `Pw193` (2026-10-07) and 1 only under `DG38_A01`
+  (2026-10-12), no batch under both, so the two names are one plate; `PX_DATES` dates the other 40 experiments, and
+  the plate keeps its `PX_DATES` day 2026-10-06. The glues names `DG32A01` / `DG33A01` match too, but their
+  main-table copy already had a date (a glues-only diff gives 13, the flow +9). **Plates in the page:**
+  `DG45VDA01KO/WT` exist (2026-10-06; `SHOW_PLATE` "validation 20261006" ticks them). `DG58VDA01KO/WT` are new: they
+  take the CDD day 2026-07-24 and start unticked. **Still undated** (per table): 62 of 192 `px_fbx_glues_report`
+  experiments (23 batches; before: 71, 27; 18 of the 62 have no plate in the name) and 368 of 7,768 `px_fbx_report`
+  experiments (before: 370; corrected: most sit on validation plates, only 5 undated experiments in all are on
+  primary plates, see the item above). Rule A (not built): keep an undated experiment on a plate that has a date. MS_ML keeps its old function (outside this repo, not changed). Scratchpad
+  `batch_trace*.py`, `rule_b_*.py` (an id only as an argument, never in a file). **KO question (user, same day):
+  batch 2 has no KO experiment anywhere**: not in `px_fbx_glues` / `px_fbx_glues_backup` (the 7 digits in any name
+  form), the 6 measure tables (full scans, 31 s for `px_fbx_measure`), `px_fbx_report` and the 5 other report
+  tables, or the archive. **The status columns of `px_fbx_glues_report` (`wt` … `shared`) hold one value per
+  molecule** (29 molecules, 6 with 2+ batches, 0 differ), so a Compound tab row (`tested_target_pairs`, one per
+  batch and gene) can show KO statuses without a KO experiment of its batch. The other batch of that molecule has 3
+  KO experiments: `Pw177VMKO` in the page; `Pw145VDKO` and `Pw173VDKO` (with their WT pairs) have no date (CDD
+  lists that batch only on its primary plate). `Pw173VDKO/WT` are in no build: no experiment on them has a date.
+  Scratchpad `ko_check*.py`. **After the `PX_KEEP_UNDATED` rebuild (08:38; user question "we should now see … the
+  KO volcano"):** the open row of batch 2 shows 4 validation stems: its own WT on `DG58VDA01WT` (2026-07-24, rule
+  B) and 3 stems of the other batch, `Pw145VD` (WT + KO, 2026-10-06, new), `Pw173VD` (WT + KO, no date, new),
+  `Pw177VM` (WT + KO + BIND, 2026-08-17). The gene is not significant in the 3 KO volcanoes and significant in the
+  WT ones. The primary-screen cell (`Pw106`, other batch) leads each stem. Cause: `ctDetailHtml` shows every plate
+  entry of `r.t`, the molecule's entry for the gene (all batches); the stem label names the batch. Scratchpad
+  `ko_page_check.py`.
+- **Compound tab: download of the ubiquitinomics plots (2026-12-09, STE; user request "make the ubiquitinomics plot
+  downloadable just like the proteomics plots"): built; 181 tests OK; `node --check` OK; headless check OK on the
+  synthetic page; NOT published, NOT committed.** Each `.uwrap` has the volcano icon (`.vdl`; the SVG is now
+  `VDL_ICON`, shared with `volEl`). `saveVolcanoPng` makes both PNGs (1080 x 1170): for a plot, title line 1 = the
+  row's gene, line 2 = `Ubiquitinomics · ` + the plot title (batch · time point), file
+  `<gene>_Ubiquitinomics_<batch>_<time>.png`; the sites come from the new `ubiMarks(wrap)` (the row's gene in red,
+  then the pinned genes; `miss` -> "no site: …"), which `placeUbi` also uses, so the PNG shows what the screen shows.
+  Page code only: the build cell `dad5785b` (`%autoreload`) and the publish cell are enough; no `IFACE_OVERWRITE`.
+- **Compound tab: no MLN column (2026-12-07, STE; user request "remove the MLN column from the compound view"):
+  built; 180 tests OK; headless check OK on the synthetic page; NOT published, NOT committed.** Config
+  `COMPOUND_TABLE_COLUMNS` and the two code defaults (`build_interface`, `plot_3d_interface`) are now `[Primary, WT,
+  KO_1, KO_2, BIND_1, BIND_2, UBI, SHARED]`. The MLN plates stay validation plates (`VALIDATION_PLATE_SUFFIXES`):
+  their volcanoes still show in Explorer and in an open row, and they still count for the "validation" box. To
+  show the column again, add `MLN` to the list. The build reads the list when it renders the page, so a build
+  with `IFACE_OVERWRITE: false` is enough, after a new run of the params cell `056e1d60`.
+- **Compound PNGs: the CDD download is fixed (2026-12-04/05, STE; user questions about one compound that
+  shows an RDKit drawing; counts only; NOT committed).** **Folders:** `SRB_PNG_DIR` = `data/srb_png` (in the
+  repo, git-ignored): 9,596 CDD PNGs (600 x 600), all dated 2026-10-19; it held 14,840 on 2026-10-09, so a
+  refill on 2026-10-19 lost about 5,200 files. The old `/home/gtamo/MS_ML/data/srb_png` holds 12,514 CDD PNGs
+  (600 x 600, 2026-05-11 to 06-30). Of the 14,981 library compounds (`serac_df` cache), 7,623 have no PNG in
+  `data/srb_png`; the MS_ML folder has 4,092 of them. `output/interfaces/srb_png/` holds 595 RDKit drawings
+  (170 x 110; drawn 2 on 2026-10-23, 118 on 11-25, 475 on 12-01); the MS_ML folder has 308 of them. **Error
+  (2026-12-05, `UPDATE_PNGS: true`, cell `190d9d03`):** HTTP 404 on `/vaults/7108/searches/23196193/molecules`.
+  The saved search is gone (not in the 60 saved searches), and the route gives 404 for the existing searches
+  too: CDD removed it (as `/collections/{id}/molecules` on 2026-11-16, see `get_library._in_collection`).
+  `/molecules?names=` works (1 of 1, 100 of 100; no match = 200 with empty `objects`). **Fix:**
+  `download_cdd_pngs` takes the library compounds without a PNG, asks `/molecules?names=` (100 names a call),
+  keeps the molecules whose name it asked, and gives them to the same `download_all` (600 px, 12 workers).
+  Config `CDD_SEARCH` removed; `docs/INTERFACE.md` updated; test `test_asks_cdd_by_name_for_missing_pngs`
+  replaces the search-mock test; 180 tests OK. Live check (scratchpad folder `png_live`, not `data/srb_png`):
+  2 names asked, 1 found, 1 PNG 600 x 600, 0 errors; a second run downloads nothing. The first real run asks
+  for about 7,600 PNGs (2–4 a second in October, so about 30–60 min). After it, the build needs
+  `IFACE_OVERWRITE: true`: with false it loads `panels.json` and skips the thumbnail copy. Open: the
+  `~/CDD_Vault_API` CLI (`--search`) uses the same removed route (outside this repo; not changed). Method:
+  file names, sizes, dates, the 24-byte PNG header and API status codes only; no image opened.
+- **Compound tab search chips (2026-12-04, STE; user request "pin several compounds, genes but also plates in the
+  search term, as in the Explorer PIN/HIDE"): built; 180 tests OK; headless check OK on the synthetic page; NOT
+  published, NOT committed.** User decisions: **any chip** (a row shows when it matches one chip of any kind; not
+  AND across kinds), **pin only** (no hide chips), **a date = the plates of its date block** (no validation plate;
+  also typed as YYYYMMDD). Suggestions: genes, batches, compounds (all batches; only when not a batch id), plates,
+  dates; up to 12, exact then prefix then substring; Enter / click pins; a pasted list pins every exact name (any
+  case) and names the misses. A plate chip = a significant hit of the row's batch on the plate, of a ticked kind
+  and level (`ctPlateHit(r, mP, mV, set)`, shared with the "Explorer plates" box). An open row shows only the
+  pinned plates when it matched through a plate chip (`r.pv`); a row matched through a gene / batch / compound chip
+  keeps all its volcanoes (the first version restricted any row with a volcano on a pinned plate: a non-significant
+  or other-batch volcano then hid the row's own hits; fixed). The typed text still filters live (AND of words), and
+  the boxes, the toggle and the "Explorer plates" box still apply. A compound opened from Explorer sets the text
+  and clears the chips (with "any chip", a compound chip + a gene chip would give their union). The chips are not
+  the Explorer pins and no link holds them. Code (functions.py): `#cmp-sw` / `#cmp-ac` / `#cmp-chips`,
+  `ctNameList`, `ctSuggest`, `ctExact`, `ctKey`, `ctChipsDraw`, `ctPin`, `ctChipSets`, `ctDatePlates`, `ctAcDraw`;
+  test `test_compound_search_chips`.
+- **Compound tab "Explorer plates" box (2026-12-03, STE; user request "show compounds associated to specific
+  plates"): built; 179 tests OK; headless check OK on the synthetic page; NOT published, NOT committed.** Before,
+  a `Plate=` link and the Explorer Plates filter changed only Explorer. User decisions: a box next to primary /
+  validation, unticked at the start (all plates, as before); ticked = a row needs a hit of its own batch (or a
+  tested-target experiment on a validation plate) on a ticked Explorer plate, of a ticked kind and level; an open
+  row shows only the volcanoes of these plates. A link with a matched plate ticks the box; `cp=0` (the Link button
+  writes it when the box is off) unticks it. No ticked Explorer plate = no row, as in Explorer. Link fix: entries
+  are trimmed and a plate name matches in any case (before, `Plate=A, B` missed " B"). The user's example plates
+  (DG31_A01, DG31_A02, DG30_B02) are in the build of 2026-12-02 17:02, dated 2026-07-24; the newest plate date of
+  that build is 2026-10-07 (a newer screen without a date is skipped: see the `> RDS measure` line of the data
+  cell). Page code only: a build from the checkpoint is enough. Code (functions.py): `ctPlateHit`, `ctPlateKey`,
+  `ctPlKey`, `cmpPl` / `cmpPlN`, `sess.cmpPlates`, `cp=0`; tests `test_compound_explorer_plates`, lines in
+  `test_plate_link_wired` and `test_compound_table_page`.
 - **`px_fbx_glues_report` reloaded on 2026-12-02 (STE; aggregates only; scratchpad `glues_*.py`, not durable).**
   Now 192 rows (ids 1-192), one per experiment, 29 molecules, 35 batch ids. `target_` is gone and `target` is filled
   in every row: 174 rows name one gene, 18 rows name two (2 batch ids, 2 molecules). Each status is one word per row
@@ -38,8 +332,8 @@ _Durable, aggregate memory of this repo — read at session start. Aggregate onl
   proteomics volcanoes; axes logfc against log10(se_coeff). Decisions of 2026-12-02: (b) show the 2 Bz experiments,
   with " · Bz" in the title; the report time ('15min') wins over the `_60` in their names. The bars and the section
   show only when the batch of the row has plots; a row of another batch shows as before. Open for the user and the
-  table owner: the Bz time conflict (cell `eefcf55c` lists the rows for the owner). Next: a dev publish after the
-  user's go (it needs one build with IFACE_OVERWRITE true). Code, files and counts: see "Px database: the
+  table owner: the Bz time conflict (cell `eefcf55c` lists the rows for the owner). The user rebuilt with
+  IFACE_OVERWRITE true on 2026-12-02 17:02 (the ubi checkpoint exists); the user runs the publish. Code, files and counts: see "Px database: the
   ubiquitinomics tables" -> "In the interface". Notebook `vignettes/MS_Interface.ipynb` (applied 2026-12-02; the
   other cells kept their outputs): `eefcf55c` = the report rows whose experiment name holds a time point (the Bz
   conflict); `532e871c` = the report check (`px_ubiquitinomics_glues_report`, the first ROWS rows); `49067db7` = one
@@ -69,7 +363,8 @@ _Durable, aggregate memory of this repo — read at session start. Aggregate onl
 - **Compound tab v2, step 1 (2026-12-01, STE; user request): built and tested, NOT published.** Final user
   decision: keep one row per (Molecule-Batch ID, gene) (a per-molecule table was "very difficult"); add the report
   columns WT, KO_1, KO_2, BIND_1, BIND_2, UBI, SHARED, Next step, Comment; a status is ✓ if any row of the batch
-  says YES, else the yellow hourglass for IN PROGRESS, else ✗; keep Primary and MLN (plates); keep the hit rows,
+  says YES, else the yellow hourglass for IN PROGRESS, else ✗; keep Primary and MLN (plates; MLN removed 2026-12-07,
+  see the top item); keep the hit rows,
   the filters and the volcano drop-down. Config `COMPOUND_TABLE_COLUMNS: [Primary, WT, KO_1, KO_2, BIND_1, BIND_2,
   UBI, MLN, SHARED]`; `fn.REPORT_STATUS_COLUMNS` / `REPORT_TEXT_COLUMNS`; codes Y / P / N / - per report column in
   `__COMPOUND_TABLE__.rows[i][3]`, `rep` = their places. Checks: 164 tests OK (new `test_report_columns`, updated
@@ -97,7 +392,7 @@ _Durable, aggregate memory of this repo — read at session start. Aggregate onl
   inputs is not affected. **Fixed 2026-12-01 (user decision 1): `load_rds_fbx` takes `target_` where `target` is
   empty** (new `test_glues_report_target_from_target_`; a check with an unknown column name keeps 0 of 7 targets).
   User decisions 2026-12-01: Batch = every batch number of the `batch` texts, 3 digits, `001;002` (19 molecules
-  have two or more); statuses as ✓ / ✗ / yellow hourglass; keep the Primary and MLN columns; keep the filters and
+  have two or more); statuses as ✓ / ✗ / yellow hourglass; keep the Primary and MLN columns (MLN removed 2026-12-07); keep the filters and
   the volcano drop-down. Still open: the ubi / shared rule, the molecules without a target, the hit rows. For the
   user: local lists `report_ubi_shared_differ.csv` (39 molecules, 91 rows: ubi only 5, shared only 28, both 6) and
   `report_molecules_without_target.csv` (38 molecules) in the session scratchpad, never printed here. The built
@@ -561,7 +856,8 @@ _Durable, aggregate memory of this repo — read at session start. Aggregate onl
   structures; RDKit only fills gaps — last real build: 11,015/11,015 from the library, 0 rdkit). New
   `DATA.download_cdd_pngs(params)` refreshes that dir from CDD Vault, reusing the `~/CDD_Vault_API`
   downloader (already on `sys.path` alongside `get_df`) — `make_session` + `list_molecules_in_search`
-  + `download_all`, no subprocess. Gated by **`UPDATE_PNGS`** (default false = no-op); config keys
+  + `download_all`, no subprocess (2026-12-05: CDD removed the saved-search route; the listing is now
+  `/molecules?names=` for the library compounds without a PNG, and `CDD_SEARCH` is gone; see "Where we are now"). Gated by **`UPDATE_PNGS`** (default false = no-op); config keys
   `CDD_VAULT` (7108), `CDD_SEARCH` (23196193 = SRB library), `CDD_TOKEN_FILE` (`~/.cdd_token`); output
   = `SRB_PNG_DIR`. Resume-safe (skips existing → normal runs fetch only new compounds); filenames
   `SRB-XXXXXXX.png` (prefix kept, `strip_prefix=False`) = exactly what `_build_thumb` looks up. Tested
@@ -991,7 +1287,9 @@ data shares the namespace); no real PNGs so thumbnails are RDKit-rendered from `
   **Plate links (2026-10-12, STE):** `#Plate=20261006` (keys ignore case; `Plate=`/`Plates=` = `p=`). An entry
   follows the `SHOW_PLATE` rule (JS `linkPlates`): a date = the date block, `validation<date>` = the validation
   block, other = a plate name. No match → the default plates stay, and `#sess-note` names the misses. A key the
-  hash omits keeps its state. `hashchange` applies a new hash in an open tab; Link uses `history.replaceState`.
+  hash omits keeps its state. `hashchange` applies a new hash in an open tab; Link uses `history.replaceState`. **2026-12-03:** an entry is
+  trimmed and a plate name matches in any case; a link with a matched plate sets `sess.cmpPlates` (the Compound tab
+  "Explorer plates" box) unless it holds `cp=0`; the Link button writes `cp=0` when that box is off.
   **Labels link (2026-10-12, STE):** `#Labels=false` (also `off`/`0`/`no`) starts the eye shut, `true` opens it;
   it wins over `LABELS_ON`. Session `apply()` → `setLabelsHook` (declared beside `hideOtherLabels`, BEFORE the
   Labels block assigns it: a later `var … = function(){}` would reset it). Link writes `labels=` only when the
@@ -1131,7 +1429,8 @@ data shares the namespace); no real PNGs so thumbnails are RDKit-rendered from `
   one that is `document.activeElement`** so it never clobbers mid-type. No new fields were added — the existing
   readout became editable (user's explicit ask).
 - **Thumbnails:** source PNGs preferred (copied to `srb_png/` next to the HTML), else RDKit from
-  SMILES. Source dir is `config.SRB_PNG_DIR` (`/home/gtamo/MS_ML/data/srb_png`, ~12.5K PNGs),
+  SMILES. Source dir is `config.SRB_PNG_DIR` (2026-12-05: `data/srb_png` in the repo, git-ignored; 9,596 CDD
+  PNGs, all 600 x 600, all dated 2026-10-19),
   **passed explicitly as `png_dir=SRB_PNG_DIR` in the cell-20 `plot_3d_interface` call** — the
   function default (`data/srb_png`) doesn't exist, so omitting it silently RDKit-renders everything
   (`png=0`). The copy into `srb_png/` refreshes when `dst` is missing, `source` is newer (mtime), **or
@@ -1144,6 +1443,18 @@ data shares the namespace); no real PNGs so thumbnails are RDKit-rendered from `
 Goal: serve the interface as an internal webapp on AWS, auto-refreshing when new FBX data lands.
 Decided direction (not yet built — RDS not functional; MVP starts with synthetic data + basic-auth):
 
+- **Load for 20 users at once (2026-12-05, STE; user question; measured, no change).** The site is static
+  (nginx on a `t3.micro`, 2 burstable vCPUs, 1 GiB; no `credit_specification`, so T3 unlimited mode; access
+  through an AWS Site-to-Site VPN, up to 1.25 Gbps a tunnel). All clicks run in the browser; the server only
+  sends files. First load per person: `Serac_Px_interface_data.js` 114.7 MB = 25.3 MB at gzip level 4 (1.2 s
+  CPU on the dev machine), plus the HTML 0.9 MB and `plotly.min.js` 1.5 MB gzip: about 28 MB. 20 first loads at
+  once = about 560 MB and about 25 s of gzip CPU (nginx `gzip on` compresses each response again; no
+  `gzip_static`). Files on demand: `volcanoes_px` 19,507 (711 MB, about 37 KB each), `srb_png` 7,282 (126 MB,
+  about 17 KB each), `ubiquitinomics_px` 58 (35 MB). nginx: `Cache-Control: no-cache` (a reload of an unchanged
+  file = 304), no `http2`, default workers. Publish: the EC2 sync copies the HTML last. Verdict: no shared lag
+  after the load; a first load can wait some seconds more when many people start in the same minute; the
+  office internet line is probably the narrowest point. Possible changes (not approved): `gzip_static` with a
+  `.gz` copy of the data file, and `http2`.
 - **Serve vs rebuild are decoupled.** The render is slow (~15 min on real data) so it never runs in
   a web request. A small always-on box **serves** pre-built static artifacts; a big box **rebuilds**
   them occasionally and publishes to the serving box.
@@ -1177,6 +1488,8 @@ Decided direction (not yet built — RDS not functional; MVP starts with synthet
 ## Local visual QA — headless chromium screenshots (2026-07-06)
 To visually check the rendered interface without a browser, screenshot it with the **cached Playwright
 chromium** (no install needed): `~/.cache/ms-playwright/chromium-1223/chrome-linux64/chrome`.
+**2026-12-07: that binary is gone.** `/usr/bin/google-chrome` (Chrome 134) works with the same flags and the
+same CDP client (`cdp.py`). Stop only the processes whose command line holds your own `--user-data-dir`.
 - **Serve over HTTP** (the deferred `_data.js` won't load over `file://`): from the interface dir,
   `python -m http.server 8137 --bind 127.0.0.1`.
 ### How to actually drive chrome here — the working recipe (chrome 148 / WSL2, 2026-07-14)
@@ -1215,6 +1528,10 @@ Protocol (CDP)** with a tiny stdlib-only client. Exact procedure that worked:
    `Page.addScriptToEvaluateOnNewDocument` (timestamps of the plot, DOMContentLoaded, load, `plotly_afterplot`),
    then `Page.captureScreenshot` in a loop. Right after `Page.navigate`, a capture can fail with "Not attached
    to an active page": wait 50 ms and try again. A capture blocks while the page runs a long script.
+   **Console errors (2026-12-03):** the page does not collect them. Inject a collector with
+   `Page.addScriptToEvaluateOnNewDocument` before `Page.navigate` (push `error` events and `console.error` calls
+   to `window.__errs`), then read `JSON.stringify(window.__errs)`. Without the collector, a read of
+   `window.__errs || []` always gives '[]' (the first ubiquitinomics check of 2026-12-02 did this).
 4. **Cleanup:** the harness may report the background chrome task "failed exit 1" yet leave chrome + its child
    procs (zygote/gpu/renderer) running; `pkill -f` is flaky here (WSL2). Reliable: `ps -eo pid,ppid,cmd | grep
    chrome-linux64`, then `kill -9 <pid>`; likewise the `http.server`.
@@ -1325,6 +1642,17 @@ and a *merged* cluster means either a <55px (tight, good) gap or an overlap (loo
 - Explorer PNG exports (2026-11-25, user requests): the Display-row icon saves the plot as shown (with the gene
   legend and the size key); the modebar camera saves the plot only. Both use config `PNG_DPI` (default 300; the
   user asked for more than 200 dpi) and write it into the PNG `pHYs` chunk.
+- CDD date match (user decision 2026-12-09, rule B): the exact (batch, plate) pair, then the `PwNN` in the plate
+  name, then the DG plate at the start of the name. No batch-only fallback.
+- Undated experiments (user decision 2026-12-09): config `PX_KEEP_UNDATED: true` keeps every database experiment,
+  also one that no source dates. A plate with no date shows in the "(no date)" block or in the validation block.
+- Dev site login (user decision 2026-12-09, "yes please"): `/dev/Px_interface/` gets a login page (`/dev/login`)
+  and a session cookie in place of the Basic Auth box, so 1Password can fill it; same `.htpasswd`; production keeps
+  Basic Auth until the dev site works. The user applies the Terraform change.
+- Login pages for both sites (user decisions 2026-12-09, after "It works!"): production gets the same login page
+  (`/login`, cookie `px`) in the same apply; each site has its own cookie. The page has the look of
+  `images/AWS_login_edited.pdf` (photo band, white strip, black-border card, Serac logo). The photo and the logo
+  go to S3 `login/` by one upload of the user, not in the user data.
 
 ## Log
 - 2026-06-23 — repo created: copied `functions.py`/`config.yaml`/`CLAUDE.md` + the notebook from
@@ -2562,7 +2890,115 @@ and a *merged* cluster means either a <55px (tight, good) gap or an overlap (loo
   args, CSS, JS `ubiHtml` / `placeUbi` / `loadUpos`, `ctDetailHtml`), config (`UBI_REPORT_TABLE`, `UBI_SITES_TABLE`),
   README (rds source, Compound tab, Notebook, prune), tests (178 OK). Headless check of a synthetic page (fake ids):
   the two bars, time order, the Bz title, red sites, pins, "no site", no bar for a batch without plots, no console
-  error. The scratch copy `vignettes/MS_Interface.claude.ipynb` was in commit e018f2b, so its delete after the apply
+  error (that check had no error collector; the re-run of 2026-12-03 with one found none). The scratch copy `vignettes/MS_Interface.claude.ipynb` was in commit e018f2b, so its delete after the apply
   shows as "D" in git status. Not published, not committed. See "Where we are now" and "Px database: the
   ubiquitinomics tables". Scratchpad: `ubi_page_build.py`, `ubi_page_check.py`, `ubi_other_check.py`, `cdp.py`,
   `ubi_real_render.py`.
+- 2026-12-03 — **Compound tab "Explorer plates" box (STE; user request; user decisions in "Where we are now";
+  aggregates only).** Changed: functions.py (filter line box + plate count, `ctPlateHit`, `ctPlateKey`, `ctVisible`,
+  `ctDetailHtml`, `ctRender`, `ctShow`, the hash module `dec` / `linkPlates` / `parseHash` / `buildHash`, the session
+  `apply`), README (Link to plates, Compound tab, Link button), tests (179 OK). `node --check` of the page scripts: OK.
+  Headless check of the synthetic page (fake ids, with an error collector): a typed link with a space and a plate
+  in lower case ticks the box and shows exactly the expected rows (214 = 214); the open rows show only these
+  plates; untick = all rows; Link writes `cp=0` only with the box off; a new link in the open tab applies (117 =
+  117); `cp=0` unticks; an unknown plate keeps the box and is named in the note; no console error. Not published,
+  not committed. Scratchpad: `plate_check*.py`, `plate_filter_check.py`, `ubi_page_check2.py`.
+- 2026-12-04 — **Compound tab search chips (STE; user request and decisions in "Where we are now"; aggregates
+  only).** Changed: functions.py (CSS, the search line + chip line, the chip functions, `ctVisible`, `ctDetailHtml`,
+  `ctPlateHit` takes a plate set, the hand-over from Explorer), README (Compound tab Pin bullet, the hand-over),
+  tests (180 OK). `node --check` of the page scripts: OK. Headless check of the synthetic page (fake ids, error
+  collector): each chip kind and their union give exactly the expected rows (computed from `__GENE_COMPOUNDS__`);
+  a date as YYYYMMDD pins its 2 date-block plates; paste "2 of 3 pinned · not found"; × and clear; text + chips;
+  Escape; plate-matched rows show only the pinned plate (8/8), gene-matched rows keep all volcanoes (4/4); the
+  "Explorer plates" box check still passes; no console error. Not published, not committed. Scratchpad:
+  `chip_check.py`, `chip_check2.py`.
+- 2026-12-04 — **Compound PNG check (STE; user question).** The CDD PNG folder ends on 2026-10-19
+  (`UPDATE_PNGS` false); the interface folder holds 595 RDKit drawings and no CDD PNG for them. Details in "Where
+  we are now". Corrected the `SRB_PNG_DIR` note in "Interface conventions" (no longer the MS_ML folder).
+- 2026-12-05 — **CDD PNG download fixed (STE; user error report).** HTTP 404: CDD removed the saved-search route
+  `/searches/{id}/molecules`. `download_cdd_pngs` now asks `/molecules?names=` for the library compounds without a
+  PNG; `CDD_SEARCH` removed from the config; docs and test updated; 180 OK; live check in a scratch folder OK.
+  Also found: `data/srb_png` lost about 5,200 PNGs in a refill on 2026-10-19; the MS_ML folder has 4,092 of the
+  7,623 missing library PNGs. Not committed.
+- 2026-12-05 — **Load for 20 users at once (STE; user question).** Static site; the server only sends files;
+  first load about 28 MB a person (25.3 MB of it the gzip data file). Details in "Deployment / webapp architecture".
+- 2026-12-07 — **Link to the Compound tab (STE; user request "view=compound").** No code change: `#Tab=Compound`
+  (2026-11-12) already does it, and the last build (2026-12-05) has it. Headless check of the synthetic page (fake
+  ids, error collector): no key = Explorer; `#Tab=Compound` and `#tab=compound` open the tab with its rows; with
+  `Plate=` the "Explorer plates" box is ticked; a new hash in an open page switches the tab both ways;
+  `#View=Compound` and `?view=compound` open Explorer (not keys); no console error. Offered `View=` as a second
+  name and a link that fills the Compound search; the user answered "Very good" and asked for the next change, so
+  no `View=` for now. Scratchpad: `tab_link_check.py`.
+- 2026-12-07 — **Compound tab: MLN column removed (STE; user request).** Changed: config
+  `COMPOUND_TABLE_COLUMNS`, the code defaults in `Px_interface.py` and `functions.py`, the `tested_target_pairs`
+  docstring, README (column table, default list, how to show MLN again), `docs/INTERFACE.md`, test
+  `test_compound_table_page` (cols, rep). 180 tests OK. Headless check of the synthetic page (fake ids, error
+  collector): 8 status columns without MLN; 13 header cells = the cells of each row = the colspan of an open
+  row; sorts by SHARED and Primary; no console error. Not published, not committed. Scratchpad: `mln_col_check.py`.
+- 2026-12-09 — **Ubiquitinomics plot download (STE; user request).** Changed: functions.py (`VDL_ICON`, `volEl`,
+  new `ubiMarks`, `placeUbi` uses it, `volTitle`, `saveVolcanoPng`, `ubiHtml`), README (Save a volcano, the
+  Ubiquitinomics bullet), `docs/INTERFACE.md` (Download), tests (`test_client_wired` no-site line, new
+  `test_plot_download`; 181 OK). `node --check` OK. Headless check of the synthetic page (fake ids; the save dialog
+  replaced by a stub that reads the PNG): 2 + 1 plots with an icon; PNG 1080 x 1170 with 3,038 red site pixels, and
+  5,516 dark-blue pixels after a pin; the volcano PNG still saves; a row without a site of its gene gives "no site:
+  …" in the PNG; no console error. Not published, not committed. Scratchpad: `ubi_dl_check.py`, `ubi_dl_*.png`.
+- 2026-12-09 — **One batch not in the interface: undated experiments (STE; user question; no id; flags and counts).**
+  Cause and the candidate date rules in "Where we are now". No code change. Scratchpad `batch_trace*.py`.
+- 2026-12-09 — **A second batch not in the validation plates: the same cause (STE; user question; no id).** Rule B
+  dates its one experiment, rule A does not. See "Where we are now". Scratchpad `batch_trace9.py`.
+- 2026-12-09 — **Rule B built: the DG plate at the start of a plate name gives the CDD date (STE; user decision).**
+  Changed: functions.py (`cdd_pair_value`), README (CDD dates), tests (new
+  `TestCddDates.test_dg_plate_at_the_start_of_the_name`; 182 OK). Real flow: +11 dated experiments (9 validation,
+  2 on `DG38_A01_Pw193`), none lost. Not rebuilt, not published, not committed. See "Where we are now".
+- 2026-12-09 — **KO question for one batch (STE; user question; no id; flags and counts).** The batch has no KO
+  experiment in any table or the archive. The status columns of `px_fbx_glues_report` are per molecule, so the
+  Compound tab can show a KO status for a batch without a KO experiment. See "Where we are now".
+- 2026-12-09 — **Showing the undated experiments: implications (STE; user question; counts only; not built).** +410
+  experiments (405 validation, 5 primary), 34 new plates with no date, 339 gene dots rise on the z axis; rule A:
+  +61, no new plate, 20 dots rise. Corrected "368 primary" (most are on validation plates). See "Where we are now".
+- 2026-12-09 — **Config `PX_KEEP_UNDATED` built (STE; user decision).** Changed: Px_interface.py (`load_rds_fbx`,
+  `resolve_plate_defaults` + its call), config (`PX_KEEP_UNDATED: true`), README, `docs/INTERFACE.md`, tests (2 new;
+  184 OK). Side finding: 4 panel plates of the current build have no date, because the database name differs from
+  the `PX_DATES` name by an underscore. Not rebuilt, not published, not committed. See "Where we are now".
+- 2026-12-09 — **Compound tab validation box: only the rows with a validation ✓ (STE; user request + choice).**
+  Changed: functions.py (`ctBuild` `r.vt`, `ctVisible` `mv`, the box tooltip), README, `docs/INTERFACE.md`, tests
+  (2 lines; 184 OK). Headless check OK on the fixture page. Not published, not committed. See "Where we are now".
+- 2026-12-09 — **KO volcanoes after the `PX_KEEP_UNDATED` rebuild (STE; user question; no id; plate names and
+  flags).** The open row of the batch shows 3 KO volcanoes, all of the other batch of the molecule (2 new); the batch
+  itself has only a WT volcano. An open row shows all batches of the molecule. The 08:38 build lacks the validation
+  box change. See "Where we are now".
+- 2026-12-09 — **Primary column against the primary box (STE; user question; no id; counts).** The column takes
+  any batch and also a not-significant volcano; the box takes a significant hit of the row's own batch. 10 of 35
+  tested-target rows have a ✓ and leave with only "primary". User decision: no change. See "Where we are now".
+- 2026-12-09 — **1Password and the site login: research (STE; user request; no change).** 1Password fills a form
+  in the page, not the Basic Auth sign-in box. A `/dev/login` page needs a cookie login on the server (small
+  service + nginx `auth_request`). See "Where we are now".
+- 2026-12-09 — **Dev site cookie login built (STE; user decision "yes please"; not applied, not committed).** New
+  `aws-vpn/px_login.py`; changed `user_data.sh.tftpl` (key, nginx map + login locations + check server, unit),
+  `ec2.tf`, `variables.tf` (`dev_login_hours`), `publish_interface` (EC2 check), README, `instructions.md`,
+  `docs/aws_docs.md`, tests (5 new, 1 changed; 189 OK). See "Where we are now".
+- 2026-12-09 — **EC2 replacement time (STE; user question; measured).** Second apply with the fixed template:
+  sites down about 6 min (15:48:53-15:54:59 UTC), mostly the S3 copy of both sites before nginx starts. Both
+  sites checked OK. `instructions.md` now says about 6 min (was 2-3 min). See "Where we are now".
+- 2026-12-09 — **Login page look + production login (STE; user request + choices "One upload to S3",
+  "Production too"; built; not applied, not committed).** `px_login.py` (both sites, the mockup look), template
+  (production cookie check, `^(/dev)?/log(in|out)$`, `/login/` files, S3 `login/` sync), `login_hours` (was
+  `dev_login_hours`), `publish_interface` docstring, README, `instructions.md` (upload commands), `aws_docs.md`,
+  the two architecture docs, tests (`TestLogin`, 5; 189 OK). See "Where we are now".
+- 2026-12-09 — **Login pages applied (STE).** The user applied the login page change (new EC2 19:07 UTC):
+  "It works great".
+- 2026-12-09 — **Compound tab: "validation" also shows the primary volcanoes (STE; user request; built; not in the
+  page yet).** Changed: functions.py (`ctDetailHtml` rule, validation box tooltip), README, `docs/INTERFACE.md`,
+  test line in `test_compound_table_page` (189 OK). Headless check on the synthetic validation fixture OK. See
+  "Where we are now".
+- 2026-12-09 — **A no-level hit that the volcano draws as not significant (STE; user question; no change).** No
+  activity in the REPORT -> `CT_NOLVL` passes every Activity state; 3 GNAS rows in the experiment, the volcano
+  draws their mean; the report names a target, so only the target is red. See "Where we are now".
+- 2026-12-09 — **A PLCB1 row with no activity level and a red "not significant" point (STE; user question; no
+  change).** Same no-level cause (a hit on Pw147, the primary-screen attach row, no activity); the red point is a
+  target context row (colour: adjpval < 0.05; label: `significant`); on 91 of 392 plates the `significant` flag
+  has almost no logfc limit (68.9 % of hit rows inside ±1). See "Where we are now".
+- 2026-12-09 — **The "no level" Activity box (STE; user request; built, not published).** Compound tab: the last
+  Activity box shows or hides the hits with no activity and the tested targets with no experiment; "none" now
+  hides every row; start state from config `ACTIVITY_NO_LEVEL` (default true). Tests 190 OK; the headless counts
+  match a separate count. See "Where we are now".

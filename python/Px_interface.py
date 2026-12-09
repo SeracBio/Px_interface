@@ -127,7 +127,8 @@ def tested_target_pairs(report, mbid_of):
     validation report names as a target (`target`, ';'-separated). The report columns of a row (user decision
     2026-12-01) join the report rows of its batch and gene: a status is Y when a row says YES, else P when a row
     says IN PROGRESS (any case, any separator), else N when a row says NO, else ''; a text joins the different
-    texts with ' | '. The page computes the plate columns (Primary, MLN).
+    texts with ' | '. The page computes the plate columns (Primary, and a validation plate suffix that
+    COMPOUND_TABLE_COLUMNS names, such as MLN).
     param df report: per-contrast REPORT of the validation plates (uniquecontrast, compound, target, and the
                      fn.REPORT_STATUS_COLUMNS / fn.REPORT_TEXT_COLUMNS that it has)
     param Series mbid_of: uniquecontrast -> Molecule-Batch ID (a contrast without one gives no row)
@@ -243,7 +244,7 @@ def resolve_n_jobs(njobs):
     return max(1, (os.cpu_count() or 8) - 2) if n <= 0 else n
 
 
-def resolve_plate_defaults(plate2date, show_plate=None, validation_suffixes=()):
+def resolve_plate_defaults(plate2date, show_plate=None, validation_suffixes=(), plates=()):
     """
     Which plates to default-tick in the interface's Plates filter. show_plate (config SHOW_PLATE /
     --show_plate) names plates of that filter: 'YYYYMMDD' ticks the plates of that date block,
@@ -252,9 +253,12 @@ def resolve_plate_defaults(plate2date, show_plate=None, validation_suffixes=()):
     validation plate (its name ends in a validation suffix) never ticks from a date entry. Empty/None
     -> the single latest date block only (previous default). YYYYMMDD is normalised to the YYYY-MM-DD
     form plate2date stores, so it matches regardless of the source (FBX folder name or df_raw export).
+    A plate with no date (in `plates`, not in plate2date: PX_KEEP_UNDATED, 2026-12-09) never ticks from a
+    date entry; a validation plate with no date ticks with its stem, as the page link does (linkPlates).
     param dict plate2date: {plate -> 'YYYY-MM-DD'}
     param list show_plate: 'YYYYMMDD' / 'validation YYYYMMDD' / 'validation' strings or YYYYMMDD ints (None/[] -> latest)
     param list validation_suffixes: validation plate-name suffixes (config VALIDATION_PLATE_SUFFIXES)
+    param list plates: the plates of the page, also those with no date (default: the plates of plate2date)
     return tuple: (sorted plate names to tick, sorted entries selected, e.g. 'validation 2026-10-06')
     """
     show = [re.fullmatch(r'(validation)?\s*(.*)', str(e).strip(), re.I).groups()
@@ -263,10 +267,11 @@ def resolve_plate_defaults(plate2date, show_plate=None, validation_suffixes=()):
                for v, d in show}
               if show else {max(plate2date.values())})
     vre = re.compile('(' + '|'.join(map(str, validation_suffixes)) + ')$', re.I) if validation_suffixes else None
-    stem = pd.Series({p: vre.sub('', p) for p in plate2date if vre and vre.search(p)}, dtype=object)
-    first = pd.Series(plate2date, dtype=object)[stem.index].groupby(stem).transform('min')   # stem -> earliest date
-    block = {**plate2date, **('validation ' + first).to_dict()}
-    return sorted(p for p, b in block.items() if b in blocks or ('validation' in blocks and p in stem.index)), sorted(blocks)
+    every = list(dict.fromkeys([*plate2date, *map(str, plates)]))
+    stem = pd.Series({p: vre.sub('', p) for p in every if vre and vre.search(p)}, dtype=object)
+    first = pd.Series(plate2date, dtype=object).reindex(stem.index).groupby(stem).transform('min')   # stem -> earliest date
+    block = {**plate2date, **('validation ' + first.dropna()).to_dict()}
+    return sorted(p for p in every if block.get(p) in blocks or ('validation' in blocks and p in stem.index)), sorted(blocks)
 
 
 def resolve_output_dir(output_dir, params):
@@ -340,7 +345,8 @@ def publish_interface(local_dir, params, targets, promote=False):
     copies the HTML last, so a page never loads before its data. Prints counts only, because the
     file names hold compound IDs. The publish goes to the dev site (PUBLISH_DEV_*). promote=True pushes
     the same build to production (PUBLISH_*), and stops if a file of the build is not on the dev site
-    (a build after the dev publish). The EC2 stops if nginx does not ask for the password at the URL.
+    (a build after the dev publish). The EC2 stops if nginx does not ask for the password at the URL: a 401 (the
+    Basic Auth box) or a 302 to a login?next= page (the cookie login of both sites, 2026-12-09).
     param str local_dir: build dir (PUBLISH_STAGE_DIR) that holds interfaces/
     param class params: PARAMS instance (PUBLISH_* keys)
     param tuple targets: (boto3 session, bucket name, EC2 instance ID) from aws_publish_targets
@@ -374,8 +380,8 @@ def publish_interface(local_dir, params, targets, promote=False):
     t0 = time.time()
     inv = ssm_run(session, iid, [
         'set -e',
-        f"""test "$(curl -sk -o /dev/null -w '%{{http_code}}' https://127.0.0.1{path})" = 401 || """
-        f"""{{ echo 'nginx does not ask for the password at {path}: apply aws-vpn first' >&2; exit 1; }}""",
+        f"""case "$(curl -sk -o /dev/null -w '%{{http_code}} %{{redirect_url}}' https://127.0.0.1{path})" in """
+        f"""401*|302*/login?next=*) ;; *) echo 'nginx does not ask for the password at {path}: apply aws-vpn first' >&2; exit 1;; esac""",
         f"{sync} --exclude '*.html'", sync, f'chown -R root:nginx {web}',
         f'find {web} -type f -exec chmod 644 {{}} +', f'find {web} -type d -exec chmod 755 {{}} +',
         f'echo files=$(find {web} -type f | wc -l)'])
@@ -449,25 +455,34 @@ class DATA():
 
     def download_cdd_pngs(self, params):
         """
-        Refresh the compound structure PNGs in SRB_PNG_DIR from CDD Vault, reusing the
-        CDD Vault API downloader. No-op unless UPDATE_PNGS is true. Resume-safe: it skips
-        files already on disk, so a normal run only fetches newly-added compounds; a full
-        re-fetch happens only against an empty dir. Filenames are the full compound name
-        (SRB-XXXXXXX.png) — the exact key build_interface looks up in SRB_PNG_DIR.
-        PNGs stay local; only the API token leaves, to app.collaborativedrug.com.
-        param class params: PARAMS instance (UPDATE_PNGS, CDD_VAULT, CDD_SEARCH, CDD_TOKEN_FILE, SRB_PNG_DIR)
+        Download from CDD Vault the structure PNGs that SRB_PNG_DIR does not have for the library
+        compounds (serac_df: call load_chemical_lib_df first), with the CDD Vault API downloader.
+        No-op unless UPDATE_PNGS is true. CDD removed the saved-search route /searches/{id}/molecules
+        (HTTP 404, 2026-12), so this finds the molecules by name (/molecules?names=, 100 names a call).
+        Filenames are the full compound name (SRB-XXXXXXX.png), the key that build_interface looks up
+        in SRB_PNG_DIR. PNGs stay local; the API token and the compound names go to app.collaborativedrug.com.
+        param class params: PARAMS instance (UPDATE_PNGS, CDD_VAULT, CDD_TOKEN_FILE, SRB_PNG_DIR)
         return None:
         """
         if not getattr(params, 'UPDATE_PNGS', False):
             return
         from pathlib import Path
         import download_cdd_structures as cdd   # already on sys.path (see top-of-file insert)
+        out = Path(os.path.expanduser(params.SRB_PNG_DIR))
+        need = sorted(set(self.serac_df['compound'].dropna()) - {p.stem for p in out.glob('*.png')})
         with open(os.path.expanduser(params.CDD_TOKEN_FILE)) as _tf:
             s = cdd.make_session(_tf.read().strip())
-        mols = cdd.list_molecules_in_search(s, params.CDD_VAULT, str(params.CDD_SEARCH))
-        print(f'> CDD: {len(mols):,} molecules in search {params.CDD_SEARCH} -> {params.SRB_PNG_DIR}', flush=True)
+        mols = []
+        for i in range(0, len(need), 100):
+            ask = need[i:i + 100]
+            r = s.get(f'{cdd.API_BASE}/vaults/{params.CDD_VAULT}/molecules',
+                      params={'names': ','.join(ask), 'page_size': 1000}, timeout=120)
+            r.raise_for_status()
+            mols += [m for m in r.json()['objects'] if m.get('name') in ask]
+        print(f'> CDD: {len(need):,} library compounds without a PNG, {len(mols):,} found in vault '
+              f'{params.CDD_VAULT} -> {params.SRB_PNG_DIR}', flush=True)
         n_ok, n_skip, n_err = cdd.download_all(
-            s, params.CDD_VAULT, mols, Path(os.path.expanduser(params.SRB_PNG_DIR)),
+            s, params.CDD_VAULT, mols, out,
             size=600, workers=12, delay=0.0, prefix='SRB-', strip_prefix=False)
         print(f'> CDD PNGs: {n_ok:,} new, {n_skip:,} already present, {n_err:,} errors')
 
@@ -635,12 +650,15 @@ class DATA():
         -With PX_DATES_FROM_CDD (absent = false), also keep a database experiment that PX_DATES does not date, when
          the CDD Date readout of protocol CDD_PX_PROTOCOL dates its (batch, plate) pair (fn.fbx_dates; a batch
          date). CDD_DATES keeps {uniquecontrast: 'YYYY-MM-DD'} of these; combine_datasets dates their new plates with it.
+        -With PX_KEEP_UNDATED (absent = false; user decision 2026-12-09), keep every database experiment, also one that
+         no source dates: on a plate with a date it takes that date, and a plate with no date stays out of plate2date
+         (the page shows it in the "(no date)" block, or in the validation block).
         -FBX_MSSCORE = fn.ms_score_rows on the main measure table (the formula of the platform's MSSCORE exports)
          + the archived MSSCORE rows of the other experiments. The formula does not score a glues contrast; it keeps
          the score of an older FBX export (if any), as in the last build.
         -VAL_MSSCORE / VAL_ASSOC = px_ms_score_glues: the validation MS and association scores, one per target (newest insert).
         param class params: PARAMS instance (RDS_HOST, RDS_DATABASE, RDS_CRED_FILE, RDS_CA_BUNDLE, PX_DATES, PX_ARCHIVE_DIR,
-                            PX_DATES_FROM_CDD, CDD_PX_PROTOCOL, CDD_VAULT, CDD_TOKEN_FILE)
+                            PX_DATES_FROM_CDD, PX_KEEP_UNDATED, CDD_PX_PROTOCOL, CDD_VAULT, CDD_TOKEN_FILE)
         return None:
         """
         read = functools.partial(fn.rds_table, host=params.RDS_HOST, database=params.RDS_DATABASE,
@@ -660,14 +678,16 @@ class DATA():
             self.CDD_DATES = {uc: d for uc, d in fn.fbx_dates(params.PX_DATES, report, cdd).items() if uc not in dated}
             scope |= set(self.CDD_DATES)
 
+        keep = getattr(params, 'PX_KEEP_UNDATED', False)
         frames = {}
         for kind, key, main, val in (('measure', ['uniquecontrast', 'genes', 'pg'], 'px_fbx_measure', 'px_fbx_glues'),
                                      ('report', ['uniquecontrast'], 'px_fbx_report', 'px_fbx_glues_report')):
-            # newest insert per row, in the PX_DATES scope
+            # newest insert per row, in the PX_DATES scope (all rows with PX_KEEP_UNDATED)
             m, v = (read(t).sort_values('id').drop_duplicates(key, keep='last') for t in (main, val))
             v = _glues_report(v) if kind == 'report' else v
             n_out = len((set(m['uniquecontrast']) | set(v['uniquecontrast'])) - scope)
-            m, v = m[m['uniquecontrast'].isin(scope)], v[v['uniquecontrast'].isin(scope)]
+            if not keep:
+                m, v = m[m['uniquecontrast'].isin(scope)], v[v['uniquecontrast'].isin(scope)]
 
             # the glues copy of a contrast over its main copy; the archive fills what the database lacks
             db = pd.concat([v, m[~m['uniquecontrast'].isin(set(v['uniquecontrast']))]], ignore_index=True)
@@ -676,7 +696,8 @@ class DATA():
             if kind == 'measure':
                 main_measure = m
             print(f'> RDS {kind}: {db["uniquecontrast"].nunique():,} experiments from the database + '
-                  f'{a["uniquecontrast"].nunique():,} from the archive | {n_out:,} database experiments without a date skipped')
+                  f'{a["uniquecontrast"].nunique():,} from the archive | {n_out:,} database experiments without a date '
+                  f'{"kept" if keep else "skipped"}')
 
         self.FBX_MEASURE = _with_plate(frames['measure'], 'MEASURE')
         self.FBX_REPORT  = _with_plate(frames['report'], 'REPORT')
@@ -1270,7 +1291,8 @@ class OUTPUT():
         # Plates filter starts ticked on SHOW_PLATE's blocks (config/--show_plate: dates or 'validation <date>'),
         # else the latest date only; untick to widen. resolve_plate_defaults normalises YYYYMMDD -> YYYY-MM-DD.
         _vsuf = getattr(params, 'VALIDATION_PLATE_SUFFIXES', ('WT', 'MLN', 'KO'))
-        PLATE_DEFAULTS, _show_blocks = resolve_plate_defaults(self.plate2date, getattr(params, 'SHOW_PLATE', None), _vsuf)
+        PLATE_DEFAULTS, _show_blocks = resolve_plate_defaults(self.plate2date, getattr(params, 'SHOW_PLATE', None), _vsuf,
+                                                              self.compounds_df['plate'].dropna().astype(str).unique())
         print(f'> Plates default-ticked: {len(PLATE_DEFAULTS)} plate(s) in {", ".join(_show_blocks)}')
         # Target-validation filter: untick the FBXO31-independent box on load when configured
         # (FBXO31_INDEPENDENT_TICKED=false -> only the dependent box ticked); default keeps both ticked.
@@ -1307,6 +1329,7 @@ class OUTPUT():
             thumb_external=True,   # reference srb_png/<compound>.png next to the HTML (not inline base64)
             range_sliders=True, range_defaults={'x': 0.0, 'y': 0.0, 'z': 0.0}, # {SAR, OT, MS} sliders open fully; alt presets: {'x':0,'y':0,'z':30} or {'x':0.1,'y':0.5,'z':10}
             activity_defaults=getattr(params, 'ACTIVITY_DEFAULTS', ['Single', 'Low']),   # Activity boxes ticked on load; empty -> all
+            activity_no_level=getattr(params, 'ACTIVITY_NO_LEVEL', True),   # Compound tab "no level" box ticked on load
             control_compounds=data.control_compounds,
             control_default_on=getattr(params, 'CONTROLS_ON', True),  # control tickbox on load (config CONTROLS_ON)
             contaminant_compounds=data.contaminants, contaminant_default_on=False,  # hide contaminants by default
@@ -1336,7 +1359,7 @@ class OUTPUT():
             ubi_experiments=self.ubi_experiments, ubi_sites=self.ubi_sites,   # Compound tab Ubiquitinomics plots (None -> no section)
             ubi_dir=os.path.join(output_dir, 'interfaces', 'ubiquitinomics_px'),
             compound_table_columns=getattr(params, 'COMPOUND_TABLE_COLUMNS',
-                                           ['Primary', 'WT', 'KO_1', 'KO_2', 'BIND_1', 'BIND_2', 'UBI', 'MLN', 'SHARED']),
+                                           ['Primary', 'WT', 'KO_1', 'KO_2', 'BIND_1', 'BIND_2', 'UBI', 'SHARED']),
             compound_table_page_size=getattr(params, 'COMPOUND_TABLE_PAGE_SIZE', 100),   # Compound tab rows per page
             hot_targets=(pd.read_csv(params.HOT_TARGETS)['genes'].tolist()
                          if getattr(params, 'HOT_TARGETS', None) else None),   # Compound tab Targets toggle (config HOT_TARGETS)

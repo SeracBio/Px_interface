@@ -113,7 +113,8 @@ over the VPN) instead of the Dropbox tranche folders. `PX_SOURCE` in the config 
   significant, down-regulated rows of the main table: the formula of the platform's MSSCORE exports. A
   glues contrast gets no formula score; it keeps the score of an older FBX export from the archive, as in
   the last build. The validation MS score (one per target) comes from `px_ms_score_glues`. The plate dates
-  come from `PX_DATES`, and from CDD for a new plate (see `PX_DATES_FROM_CDD` below). A build in this mode
+  come from `PX_DATES`, and from CDD for a new plate (see `PX_DATES_FROM_CDD` below). `PX_KEEP_UNDATED` also
+  keeps the experiments that no source dates (see below). A build in this mode
   reads nothing from Dropbox. With config `UBI_REPORT_TABLE` (2026-12-02), `load_new_df` also reads the
   ubiquitinomics report and the sites of its experiments from `UBI_SITES_TABLE` (`load_rds_ubi`), for the
   Ubiquitinomics plots of the Compound tab (see "Tabs: Explorer and Compound").
@@ -146,14 +147,28 @@ Dropbox one time and writes two things:
 of the last Dropbox build, so the build skipped every newer database experiment (1,194 on 2026-11-19). With
 the key on, a database experiment that `PX_DATES` does not date takes the `Date` readout of its (batch, plate)
 pair in the CDD protocol `CDD_PX_PROTOCOL` (121861, `MSData - Proteomics activities`; GET only, with
-`CDD_VAULT` and `CDD_TOKEN_FILE`). The match is the exact pair, then the `PwNN` plate inside the name
-(`fn.fbx_dates`, `fn.cdd_pair_value`, `fn.cdd_px_sources`; the same helpers as MS_ML). A new plate of these
+`CDD_VAULT` and `CDD_TOKEN_FILE`). The match is the exact pair, then the `PwNN` plate inside the name, then
+the DG plate at the start of the name (`DG45VDA01KO` -> `DG45_A01`, `DG38_A01_Pw193` -> `DG38_A01`; 2026-12-09:
+CDD lists the batch of a DG validation experiment only on its primary DG plate, and lists some batches of a DG
+primary plate only under the DG name; on 2026-12-09 this dated 9 validation and 2 primary experiments more)
+(`fn.fbx_dates`, `fn.cdd_pair_value`, `fn.cdd_px_sources`; the helpers of MS_ML, plus the DG plate). A new plate of these
 experiments takes their CDD day; a plate that `PX_DATES` dates keeps that date, and `PLATE_DATE_OVERRIDES`
 still wins. On 2026-11-19 this added 823 experiments on 20 new plates (2026-08-18: 18, 2026-10-07: 2). A
 `PX_DATES` day is the Dropbox export day of the plate. The CDD `Date` is a batch date (one value for a group
 of plates, so neither the screen day nor the export day), but the database inserted these plates after the
 2026-08-14 plates and before the 2026-10-06 plates, so 2026-08-18 sorts them in the right place. The page
 shows the new experiments after a build with `IFACE_OVERWRITE: true`.
+
+**Experiments with no date (`PX_KEEP_UNDATED: true`, 2026-12-09; absent = false).** The build also keeps a
+database experiment that neither `PX_DATES` nor CDD dates. On a plate that has a date, the experiment shows
+under that date. A plate with no date is not in `plate2date`. The Plates filter shows such a primary plate in a
+"(no date)" block at the end, and such a validation plate in the validation block. A date entry (`SHOW_PLATE`,
+`#Plate=YYYYMMDD`) never ticks a plate with no date. A plate name ticks it, and `validation` ticks every
+validation plate. To give a plate a date, add it to `PLATE_DATE_OVERRIDES`. The MS score of a gene dot (z) is
+its highest score over all experiments, so these experiments can also move the dots of the default view. On
+2026-12-09 the key added 410 experiments (405 on validation plates, 5 on primary plates; 34 new plates with no
+date) and moved 339 of the 11,359 gene dots up. The line `> RDS report: … database experiments without a date
+kept` gives the count.
 
 The steps are in `vignettes/RDS_extraction.ipynb`. To publish, use the CLI (see "Publish the interface").
 To read any query result, use `fn.rds_query(sql, ...)`: the same read-only session and exact parse as
@@ -252,7 +267,8 @@ Useful on-box diagnostics: `systemctl status provision-webapp`,
 ### Publish the interface (AWS or Dropbox)
 
 **AWS: the dev site, then production (2026-11-09).** Real Px interface data can go on this box (see the note
-under "Browse the interface"). One EC2 serves two sites, with the same password:
+under "Browse the interface"). One EC2 serves two sites, with the same username and password. Each site asks
+for them on its login page (see "Browse the interface"):
 
 | Site | URL | S3 prefix | EC2 folder |
 |---|---|---|---|
@@ -352,7 +368,7 @@ When `--output_dir` is the config `PUBLISH_DEV_URL`, the CLI:
 3. Runs `aws s3 sync` from `interfaces/` to `s3://<bucket>/dev/interfaces/`. The sync sends only the
    changed files, and it skips the build-only files in `PUBLISH_EXCLUDE`.
 4. Sends one SSM command. The EC2 first makes sure that nginx asks for the password at the site path
-   (HTTP 401 without it). If not, it stops and copies nothing. Then it copies the files into
+   (without it: HTTP 401 in production, or a 302 to the dev login page). If not, it stops and copies nothing. Then it copies the files into
    `/var/www/webapp/dev/Px_interface/`, the HTML last, and sets the nginx owner and the file modes.
 
 `--promote` does steps 1, 3 and 4 for production (`interfaces/`, `/var/www/webapp/Px_interface/`), after the
@@ -465,9 +481,21 @@ terraform -chdir=aws-vpn output -raw webapp_url    # https://advantedge.seracbio
 terraform -chdir=aws-vpn output -raw ec2_private_ip # fallback if DNS isn't forwarded yet
 ```
 
-Requires the VPN connected, then Basic Auth (`serac_user` + the shared password). The
+Requires the VPN connected, then the login page (`serac_user` + the shared password). The
 self-signed cert warning is expected; install the CA from
 `terraform -chdir=aws-vpn output -raw tls_cert_pem` to silence it.
+
+**The login pages (2026-12-09).** Each site shows a login page in place of the browser's sign-in box,
+because 1Password can fill a form in a page but not the browser's box: `/login` for production, `/dev/login`
+for the dev site. Both use the same username and password, and both show the Serac photo and logo.
+1. In 1Password, add `https://advantedge.seracbio.com/login` and `https://advantedge.seracbio.com/dev/login`
+   as websites of the login item.
+2. Open a page of a site. The login page opens, and 1Password shows its "Sign in" prompt. Press Enter.
+3. The page that you asked for opens, with its `#` link part.
+
+Each site has its own sign-in, so a sign-in on production does not open the dev site. A sign-in lasts 12 hours
+(Terraform variable `login_hours`), and a server restart ends all sign-ins. `/logout` and `/dev/logout` sign out.
+The server side is in `aws-vpn/instructions.md` (Step 8).
 
 The page shows a spinner while it loads, and it shows the interface only when the interface is
 ready. nginx compresses the HTML, JS and SVG files (gzip), so a load moves about 25 MB, not the
@@ -483,6 +511,11 @@ between entries:
 | `…/Px_interface/#Plate=validation20261006` | the validation stems first dated 2026-10-06 |
 | `…/Px_interface/#Plate=20261006,validation20261006` | both blocks |
 | `…/Px_interface/#Plate=Pw50,Pw63` | these plates only |
+
+A plate name matches in any case, and the spaces at a comma do not matter (`#Plate=DG31_A01, dg31_a02`,
+2026-12-03). A link with a plate that matches also ticks the "Explorer plates" box of the Compound tab (see
+"Tabs: Explorer and Compound"). To open that tab, add `Tab=Compound`, e.g.
+`…/Px_interface/#Tab=Compound&Plate=DG31_A01,DG31_A02,DG30_B02`.
 
 Add `&Labels=false` to start with the Labels eye shut (only FBXO31-dependent and pinned genes keep
 their labels), e.g. `…/Px_interface/#Plate=20261006&Labels=false`; `Labels=true` opens the eye. The
@@ -515,7 +548,8 @@ gene shows "not measured: …". The build writes one small position file per vol
 
 **Save a volcano.** The icon at the top right of each volcano saves a PNG of it as shown: a title (gene,
 compound, plate, condition), the ring and the pinned genes. On the Dropbox copy (`file://`), the browser
-does not let the page make the PNG, so the icon opens the volcano image instead.
+does not let the page make the PNG, so the icon opens the volcano image instead. The ubiquitinomics plots of the
+Compound tab have the same icon.
 
 **Save the plot** (2026-11-25). The icon at the end of the Display row (after the Labels eye) saves the
 Explorer plot as a PNG image. The image shows the plot as you see it, in 2D or 3D: the dots, the gene labels,
@@ -540,7 +574,6 @@ with its panels. Compound is a table with one row per Molecule-Batch ID and gene
 |---|---|---|
 | Primary | the plates | a green tick: the compound has an experiment on a primary-screen plate for the gene (any batch); a red cross: none |
 | WT, KO_1, KO_2, BIND_1, BIND_2, UBI | the validation report (`px_fbx_glues_report`, 2026-12-01) | a green tick: YES; a yellow hourglass: IN PROGRESS; a red cross: NO |
-| MLN | the plates | a green tick: the same batch has a validation plate with the suffix MLN for the gene; a red cross: none |
 | SHARED | the validation report | as WT |
 | Next step, Comment | the validation report | the text (empty when the report has none) |
 
@@ -551,23 +584,45 @@ texts with ` | `. A significant pair has no report row, so its report cells are 
 The filter area above the table:
 
 - **Plates**: tick "primary", "validation" or both. "primary" shows the rows whose gene went down significantly
-  in a primary-screen experiment of the batch. "validation" shows the rows whose gene went down significantly in
-  a WT, KO, MLN or BIND experiment of the batch, and all tested targets. An open row shows only the volcanoes of
-  the ticked plates: "validation" alone shows no primary-screen volcano (Explorer adds one to each validation
-  stem). The status columns do not change.
+  in a primary-screen experiment of the batch. "validation" shows only the rows with a ✓ in a status column
+  other than Primary (a YES in the validation report; 2026-12-09, user request: no row with only Primary ✓). A
+  row with only crosses or hourglasses there does not show. With both boxes ticked, "primary" still adds its
+  rows, so untick "primary" to see only the validated rows. An open row shows the volcanoes of the ticked
+  plate kinds, but "validation" also shows the primary-screen volcanoes (2026-12-09, user request): "validation"
+  alone shows the validation and the primary-screen volcanoes, and "primary" alone shows only the primary-screen
+  volcanoes. As in Explorer, the primary-screen volcano leads each validation stem. The status columns do not
+  change.
+- **Explorer plates** (2026-12-03): tick it to show only the rows whose gene went down significantly on a plate
+  that the Explorer Plates filter ticks. For example, tick the date block of a new screen in Explorer. The label
+  shows the number of these plates. The hit must also be of a ticked plate kind and have a ticked activity level.
+  For "validation" (a row with a validation ✓ only), a tested-target experiment on such a plate also counts. An open row then shows only the
+  volcanoes of these plates. The box starts unticked (all plates, as before). A link with `Plate=` ticks it (see
+  "Link to plates"). If Explorer ticks no plate, no row shows, the same as in Explorer.
 - **Compounds: devalidated**: untick it to hide the rows of the compounds in the devalidated list (the
   compounds that Explorer calls "FBXO31 independent"). It starts as the Explorer Validation filter, which is
   ticked by default. The box does not show when the page has no devalidated compound.
 - **Activity**: the levels of the Explorer Activity filter, ticked as in Explorer at load (config
   `ACTIVITY_DEFAULTS`). A row shows when one of its hits on a ticked plate kind has a ticked level. For
   "validation", the experiments of a tested target also count. As in Explorer, a condition where the gene is not
-  significant does not count. A hit with no activity level always passes. "all" and "none" tick or clear all
-  boxes.
+  significant does not count. The last box, "no level", is for a hit that has no activity in its report, and
+  for a tested target that has no experiment in the page. Untick it to hide these rows. It starts ticked
+  (config `ACTIVITY_NO_LEVEL`). "all" and "none" tick or clear all boxes, "no level" too.
 - **Targets**: a toggle with two positions. "all" shows every gene (no filter). "🔥" shows only the rows of the
   hot targets: the genes of the CSV in config `HOT_TARGETS` (column `genes`, any case), with their compounds. The
   toggle starts on "all". It does not show when no hot target is in the page.
 - A thin `|` divides the sections of the filter line, as in the Explorer Display row.
 - **Search**: the table keeps the rows that hold each word, for example `-002 BTK` (batch 002, gene BTK).
+- **Pin** (2026-12-04): the search also pins names as chips, as the Explorer PIN/HIDE box does. Type a name, then
+  push Enter or click a suggestion. The suggestions are the genes, the Molecule-Batch IDs, the compounds (all
+  their batches), the plates and the plate dates of the page, with a tag for each kind that is not a gene. A
+  date also works as `YYYYMMDD`, and it pins the plates of its date block (no validation plate). Paste a list
+  (commas, spaces or new lines between the names) to pin every exact name, in any case; the list under the
+  search tells how many it pinned and which names it did not find. The chips show under the search, with ×
+  and **clear**. A row shows when it matches any chip: its gene, its batch, its compound, or a significant hit
+  of its batch on a pinned plate (of a ticked kind and level). The typed text, the boxes and the toggle still
+  apply. An open row that matched through a pinned plate shows only the volcanoes of the pinned plates; a row
+  that matched through another chip shows all its volcanoes. The chips are not the Explorer pins, and a link
+  does not hold them.
 - **Pages**: 100 rows per page (config `COMPOUND_TABLE_PAGE_SIZE`), with ◀ and ▶. The count shows the rows that
   pass, and the rows that the filters hide.
 
@@ -585,15 +640,19 @@ The filter area above the table:
   see its site name, logfc and standard error. Point at a blue point to see its site name. The pinned genes of
   the search bar show in dark blue. A plot without a site of the row's gene or of a pinned gene shows
   "no site: …" with the gene names. A row of a batch
-  without ubiquitinomics experiments shows no bar.
+  without ubiquitinomics experiments shows no bar. The icon at the top right of a plot saves a PNG of it as shown,
+  as for a volcano (2026-12-09). The first title line is the row's gene. The second line is "Ubiquitinomics", the
+  batch and the time point. The PNG shows the sites of the row's gene and of the pinned genes.
 - Point at a Molecule-Batch ID to see the structure of the compound (the same image as in Explorer).
 - To open a compound from Explorer, click-pin it in the compound panel, then click the Compound tab. The
-  search then holds the compound and the gene, and their rows are open.
+  search then holds the compound and the gene, the chips are cleared, and their rows are open.
 - A link with `#Tab=Compound` opens the Compound tab, e.g. `…/Px_interface/#Tab=Compound`.
 
 Config `COMPOUND_TABLE_COLUMNS` sets the status columns and their order (default `[Primary, WT, KO_1, KO_2,
-BIND_1, BIND_2, UBI, MLN, SHARED]`). A report column name (WT, KO_1, KO_2, BIND_1, BIND_2, UBI, SHARED, any case)
+BIND_1, BIND_2, UBI, SHARED]`). A report column name (WT, KO_1, KO_2, BIND_1, BIND_2, UBI, SHARED, any case)
 takes its value from the report. Primary and any other name come from the plates (a validation plate suffix).
+The list has no MLN column since 2026-12-07. To show it again, add `MLN` to the list. It shows a green tick when
+the same batch has a validation plate with the suffix MLN for the gene, and a red cross when it has none.
 Next step and Comment always come last. The page builds the significant rows from the panel data when the tab
 opens (about 1 s on the full data), so they need no extra download. The tested targets and their report values
 need a build with `IFACE_OVERWRITE: true`, which writes `IFACE_DIR/compound_table.parquet`. A build from an older
@@ -613,7 +672,8 @@ The browser does not send the part after `#` to the server, so the link needs no
 It also works on the Dropbox copy (`Serac_Px_interface.html#Plate=…`). A changed link in an open tab
 applies at once. If no plate matches, the page keeps its default plates and the Session note tells
 you. The **Link** button copies the full view (exact plates, pins, hides, colour mode and, when it
-differs from the config default, the Labels eye).
+differs from the config default, the Labels eye). When the Compound tab "Explorer plates" box is unticked, the
+Link button adds `cp=0`, so the link does not tick that box.
 
 > **You can put real Px interface files on this box** (decision of 2026-10-01). Three controls
 > protect them: the box is reachable only over the VPN (no public IP), nginx asks for the

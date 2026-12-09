@@ -300,7 +300,7 @@ accident.
 
 **A page load (diagram #2):** You're on FortiClient → you open `https://<private-IP>` → FortiGate
 encrypts it into the IPsec tunnel → it arrives at the VGW inside AWS → the route table delivers it to
-the EC2 in the private subnet → nginx asks for the basic-auth password → then serves
+the EC2 in the private subnet → nginx shows the login page (username + password) → then serves
 `Serac_Px_interface.html` back down the same tunnel. At no point does any of this traverse the public
 internet.
 
