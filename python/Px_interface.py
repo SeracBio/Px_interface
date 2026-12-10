@@ -151,6 +151,40 @@ def tested_target_pairs(report, mbid_of):
             .groupby(['molecule_batch_id', 'gene'], as_index=False).agg(agg)
             .sort_values(['molecule_batch_id', 'gene']).reset_index(drop=True))
 
+def batch_ids(df, uc2mbid):
+    """
+    The Molecule-Batch ID of each experiment: the df_raw MoleculeBatchID, else the batch id in the contrast name
+    (SRB.0005514.001_vs_... -> SRB-0005514-001) when it starts with the compound of the row, else NaN.
+    param df df: uniquecontrast, compound
+    param Series uc2mbid: uniquecontrast -> MoleculeBatchID (df_raw)
+    return Series: the batch ids, on the index of df
+    """
+    p = df['uniquecontrast'].str.split('_vs_').str[0].str.replace('.', '-', regex=False)
+    ok = pd.Series([a.startswith(c) for a, c in zip(p, df['compound'].astype(str))], index=df.index, dtype=bool)
+    return df['uniquecontrast'].map(uc2mbid).fillna(p.where(ok))
+
+def silent_experiments(rep, measured, hit_ucs, uc2mbid, library, tested=(), exclude=()):
+    """
+    The experiments of the batches with no hit (user request 2026-12-09). The Compound tab shows each such batch as
+    one row with gene "-" under the Silent Activity box; its open row shows the volcano of each experiment. An
+    experiment has a hit when it has a significant-down gene and its REPORT activity is not Silent (the build drops
+    the Silent hits). A batch with a hit, the batch of a tested-target row and a compound of exclude stay out.
+    param df rep: the REPORT (uniquecontrast, compound, plate, activity)
+    param set measured: the contrasts of meas (the noisy plates dropped)
+    param set hit_ucs: the contrasts with a significant-down gene
+    param Series uc2mbid: uniquecontrast -> MoleculeBatchID (df_raw)
+    param set library: the compound ids of the CDD library (serac_df)
+    param set tested: the batch ids of the tested-target rows (compound_table)
+    param set exclude: the compound ids to leave out (CONTROLS, CONTAMINANTS)
+    return df: molecule_batch_id, compound, plate, uniquecontrast, activity; one row per experiment
+    """
+    ex = rep[rep['uniquecontrast'].isin(measured) & rep['compound'].isin(library) & ~rep['compound'].isin(exclude)]
+    ex = ex.assign(molecule_batch_id=batch_ids(ex, uc2mbid))
+    key = ex['molecule_batch_id'].fillna(ex['compound'])
+    hit = ex['uniquecontrast'].isin(hit_ucs) & ex['activity'].ne('Silent')
+    return (ex.loc[~key.isin(set(key[hit]) | set(tested)), ['molecule_batch_id', 'compound', 'plate', 'uniquecontrast', 'activity']]
+            .sort_values(['molecule_batch_id', 'plate']).reset_index(drop=True))
+
 def ubi_experiments(report, names):
     """
     The plots of the Ubiquitinomics section of the Compound tab (user decisions 2026-12-01 / 12-02): one per
@@ -763,6 +797,7 @@ class OUTPUT():
         self.compounds_df = None
         self.meas = None
         self.compound_table = None   # Compound tab rows (molecule_batch_id, gene, compound)
+        self.silent_df = None        # Compound tab "-" rows: the experiments of the batches with no hit
         self.ubi_experiments = None  # Compound tab Ubiquitinomics plots (ubi_experiments); None -> no section
         self.ubi_sites = None        # their sites
 
@@ -960,7 +995,7 @@ class OUTPUT():
         ##   report / plate2date) and SAVE the four to IFACE_DIR. IFACE_OVERWRITE=False -> LOAD them and
         ##   free the heavy upstream frames, so you can skip the combine + build cells (10-15, 21) and run
         ##   only: config + the small param cells (contaminants / targets / research) + this + the render.
-        _IFACE_KEYS = ['iface_df', 'compounds_df', 'meas', 'compound_table', 'plate2date']
+        _IFACE_KEYS = ['iface_df', 'compounds_df', 'meas', 'compound_table', 'silent_df', 'plate2date']
         _ubi_paths = [os.path.join(params.IFACE_DIR, f'ubi_{k}.parquet') for k in ('experiments', 'sites')]
 
         if params.IFACE_OVERWRITE:
@@ -1064,12 +1099,7 @@ class OUTPUT():
                 df = (df.merge(rep[['uniquecontrast', 'activity']], on='uniquecontrast', how='left')
                         .merge(n_genes, on='uniquecontrast', how='left')
                         .merge(chemlib, on='compound', how='left'))
-                df['molecule_batch_id'] = df['uniquecontrast'].map(_uc2mbid)
-                _m = df['molecule_batch_id'].isna()   # not in df_raw: the batch id sits in the contrast
-                _p = df.loc[_m, 'uniquecontrast'].str.split('_vs_').str[0].str.replace('.', '-', regex=False)
-                _ok = [p.startswith(c) for p, c in zip(_p, df.loc[_m, 'compound'].astype(str))]
-                df.loc[_m, 'molecule_batch_id'] = _p.where(pd.Series(_ok, index=_p.index))
-                return df.assign(is_completion=True, ms_score=float('nan'))   # context row: no score of its own (a target row gets its validation score below)
+                return df.assign(molecule_batch_id=batch_ids(df, _uc2mbid), is_completion=True, ms_score=float('nan'))   # context row: no score of its own (a target row gets its validation score below)
 
             # --- complete validation stems ---------------------------------------------
             # A (gene, compound) is a hit only where it is significant-down, so a gene
@@ -1200,15 +1230,25 @@ class OUTPUT():
             print(f'> Compound tab: {len(compound_table):,} tested-target rows '
                   f'({compound_table["molecule_batch_id"].nunique():,} molecule batches)')
 
+            # --- Compound tab: the batches with no hit, one "-" row each ---
+            _skip = {str(c) for c in [*(data.control_compounds or []), *(data.contaminants or [])]}
+            silent_df = (silent_experiments(rep, set(n_genes.index), set(_hit['uniquecontrast']), _uc2mbid,
+                                            set(chemlib['compound']), set(compound_table['molecule_batch_id']), _skip)
+                         .merge(n_genes, on='uniquecontrast', how='left').merge(chemlib, on='compound', how='left'))
+            print(f'> Compound tab: {silent_df.groupby(["molecule_batch_id", "compound"], dropna=False).ngroups:,} batches with no hit, {len(silent_df):,} '
+                  f'experiments (REPORT activity: {silent_df["activity"].fillna("none").value_counts().to_dict()})')
+
             # --- save the render inputs ---
             os.makedirs(params.IFACE_DIR, exist_ok=True)
             iface_df.to_parquet(os.path.join(params.IFACE_DIR, 'iface_df.parquet'))
             compounds_df.to_parquet(os.path.join(params.IFACE_DIR, 'compounds_df.parquet'))
             meas.to_parquet(os.path.join(params.IFACE_DIR, 'meas.parquet'))
             compound_table.to_parquet(os.path.join(params.IFACE_DIR, 'compound_table.parquet'))
+            silent_df.to_parquet(os.path.join(params.IFACE_DIR, 'silent_df.parquet'))
             with open(os.path.join(params.IFACE_DIR, 'plate2date.json'), 'w') as _fh:
                 json.dump(self.plate2date, _fh)
             self.iface_df, self.compounds_df, self.meas, self.compound_table = iface_df, compounds_df, meas, compound_table
+            self.silent_df = silent_df
             # the Ubiquitinomics plots of the Compound tab (load_rds_ubi), when read
             self.ubi_experiments, self.ubi_sites = data.UBI_EXPERIMENTS, data.UBI_SITES
             if self.ubi_experiments is not None:
@@ -1239,6 +1279,11 @@ class OUTPUT():
             elif 'wt' not in self.compound_table:
                 print('> compound_table.parquet has no report columns (a checkpoint from before 2026-12-01): the WT .. '
                       'Comment cells of the Compound tab stay empty until a build with IFACE_OVERWRITE=true')
+            _sd = os.path.join(params.IFACE_DIR, 'silent_df.parquet')
+            self.silent_df = pd.read_parquet(_sd) if os.path.exists(_sd) else None
+            if self.silent_df is None:
+                print('> no silent_df.parquet (a checkpoint from before 2026-12-09): the Compound tab has no "-" rows '
+                      'until a build with IFACE_OVERWRITE=true')
             with open(os.path.join(params.IFACE_DIR, 'plate2date.json')) as _fh:
                 self.plate2date = json.load(_fh)
             if getattr(params, 'UBI_REPORT_TABLE', None) and all(os.path.exists(p) for p in _ubi_paths):
@@ -1356,6 +1401,7 @@ class OUTPUT():
             z_fit_pad=getattr(params, 'Z_FIT_PAD', 0.05),  # MS axis top = the highest shown gene + this part of the span (config Z_FIT_PAD)
             dev_path=re.sub(r'^https?://[^/]+', '', getattr(params, 'PUBLISH_DEV_URL', '') or '') or None,  # DEV tag under this URL path
             compound_table=self.compound_table,  # Compound tab rows: the tested targets of the validation reports
+            silent_df=self.silent_df if getattr(params, 'COMPOUND_SILENT_ROWS', True) else None,   # Compound tab "-" rows (batches with no hit)
             ubi_experiments=self.ubi_experiments, ubi_sites=self.ubi_sites,   # Compound tab Ubiquitinomics plots (None -> no section)
             ubi_dir=os.path.join(output_dir, 'interfaces', 'ubiquitinomics_px'),
             compound_table_columns=getattr(params, 'COMPOUND_TABLE_COLUMNS',

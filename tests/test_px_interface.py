@@ -589,14 +589,29 @@ class TestValidationDir(unittest.TestCase):
         self.assertEqual(txt.loc[f'{c8}-002', 'comment'], 'negative result')
 
     def test_compound_table_checkpoint(self):
-        """Input: a second get_iface with IFACE_OVERWRITE=False. Expected: it loads compound_table.parquet, equal to
-        the built table. Rationale: a build from the checkpoint must keep the Compound tab."""
+        """Input: a second get_iface with IFACE_OVERWRITE=False. Expected: it loads compound_table.parquet and
+        silent_df.parquet, equal to the built frames. Rationale: a build from the checkpoint must keep the Compound
+        tab, its "-" rows included."""
         params = px.PARAMS('tmp_vdir/config.yaml').load_params()
         params.IFACE_OVERWRITE = False
         out = px.OUTPUT()
         out.get_iface(px.DATA(), params)
         # the loaded table is the built one
         pd.testing.assert_frame_equal(out.compound_table, self.out.compound_table)
+        # the loaded experiments of the batches with no hit are the built ones
+        pd.testing.assert_frame_equal(out.silent_df, self.out.silent_df)
+
+    def test_silent_batches(self):
+        """Input: the fixture, whose last compound has no significant gene on any plate. Expected: silent_df holds only
+        that batch, with one row per plate, its gene count and its structure. Rationale: every other batch has a hit,
+        and the controls and contaminants stay out (user request 2026-12-09)."""
+        sd, c = self.out.silent_df, make_synthetic.COMPOUNDS[-1]
+        # only the batch of the silent compound
+        self.assertEqual(set(sd['molecule_batch_id']), {f'{c}-001'})
+        # one experiment per plate of the fixture
+        self.assertEqual(sorted(sd['plate']), sorted(make_synthetic.PLATES))
+        # each experiment has its gene count and the structure of its compound
+        self.assertTrue(sd['n_genes'].gt(0).all() and sd['smiles'].notna().all())
 
     def test_compound_table_page(self):
         """Input: the rendered fixture. Expected: data.js holds __COMPOUND_TABLE__ (the config default columns, the 6
@@ -622,6 +637,23 @@ class TestValidationDir(unittest.TestCase):
                                        r.next_step, r.comment] for r in t.itertuples(index=False)])
         # the rows per page come from config COMPOUND_TABLE_PAGE_SIZE (50 in the fixture, 100 by default)
         self.assertEqual(ct['page'], 50)
+        # the "-" rows (user request 2026-12-09): __SILENT__ holds one entry per batch with no hit, apart from the panels
+        grab = lambda n: json.loads(json.loads(re.search(r'window\.__' + n + r'__ = JSON\.parse\((".*?")\);', js, re.S).group(1)))
+        sil, c = grab('SILENT'), make_synthetic.COMPOUNDS[-1]
+        self.assertEqual([e[0] for e in sil], ['__META__', c])
+        self.assertNotIn('-', grab('GENE_COMPOUNDS'))
+        # the structure image of the compound
+        self.assertEqual(sil[1][1], c)
+        # a plate row per experiment: no logfc, its own volcano, the Silent level, the batch id, a row hit (pl[6] = 0)
+        rows = sil[1][3]
+        self.assertEqual(sorted(pl[0] for pl in rows), sorted(make_synthetic.PLATES))
+        self.assertTrue(all(pl[1] == '' and pl[2].endswith('.svg') and pl[3] == 'Silent' and pl[5] == f'{c}-001'
+                            and pl[6] == 0 and pl[9] is None for pl in rows))
+        # the volcano files exist, and the volcano gene search has them
+        vdir = 'tmp_vdir/out_test/interfaces/volcanoes_px'
+        with open(os.path.join(vdir, 'image_vk.json')) as f:
+            ivk = json.load(f)
+        self.assertTrue(all(os.path.exists(os.path.join(vdir, pl[2])) and pl[2] in ivk for pl in rows))
         with open('tmp_vdir/out_test/interfaces/Serac_Px_interface.html') as f:
             html = f.read()
         # the two tabs, the boxes of the filter area and the table
@@ -649,7 +681,11 @@ class TestValidationDir(unittest.TestCase):
         self.assertIn('if ((wPl ? ctPlateHit(r, mP, mv, ticked) : (r.aP & mP) || (r.aV & mv)) && (wD || !r.dv) && (!ctHotOn || r.hot)) out.push(r);', html)
         # the validation box counts only a row with a tick in a status column other than Primary (user request 2026-12-09)
         self.assertIn('r.vt = CT.cols.some(function(c, j) { return j !== prim && ctRank(r, j) === 0; }) ? 1 : 0;', html)
-        self.assertIn('var mv = r.vt ? mV : 0;', html)
+        # a "-" row passes the validation box with a validation-plate experiment (it has no report)
+        self.assertIn('var mv = r.vt || r.gene === "-" ? mV : 0;', html)
+        # the "-" rows come from __SILENT__ through the same row build; "-" sorts last in the gene column
+        self.assertIn('var GC = Object.assign({"-": window.__SILENT__ || []}, GENE_COMPOUNDS);', html)
+        self.assertIn('(r[k] === "" || r[k] === "-" ? ', html)
         self.assertIn('r.pv = !!(cs.pl && ctPlateHit(r, mP, mv, cs.pl));', html)
         self.assertIn('r.dv = cmpDevalidatedSet[r.cmp] ? 1 : 0;', html)
         # the Activity and devalidated boxes start as in the Explorer
@@ -783,6 +819,38 @@ class TestTestedTargetPairs(unittest.TestCase):
         self.assertEqual(out.loc['C1-002', ['next_step', 'comment']].tolist(), ['', ''])
         # only the report columns that the input has
         self.assertEqual(out.columns.tolist(), ['gene', 'compound', 'bind_1', 'ubi', 'shared', 'next_step', 'comment'])
+
+
+class TestSilentExperiments(unittest.TestCase):
+    """silent_experiments (user request 2026-12-09): the experiments of the batches with no hit, which the Compound
+    tab shows as "-" rows."""
+
+    def test_rules(self):
+        """Input: a REPORT of 11 experiments. A: 2 experiments, no hit. B: a hit on 1 of its 2 experiments. C: a hit
+        only where the REPORT says Silent. D: a tested target. E: a control. F: not in the library. G: not measured.
+        H: no df_raw id (the contrast names the batch). I: no batch id at all. Expected: the experiments of A, C, H
+        and I, with their batch ids (I keyed by its compound). Rationale: a batch is a "-" row only when no
+        experiment of it has a hit that the page keeps."""
+        u = lambda i, p: f'SRB.000000{i}.001.{p}_vs_DMSO'
+        rep = pd.DataFrame([(u(1, 'P1'), 1, 'P1', 'Silent'), (u(1, 'P2'), 1, 'P2', 'Single (1)'),
+                            (u(2, 'P1'), 2, 'P1', 'Low (2-10)'), (u(2, 'P2'), 2, 'P2', 'Silent'),
+                            (u(3, 'P1'), 3, 'P1', 'Silent'), (u(4, 'P1'), 4, 'P1', 'Silent'), (u(5, 'P1'), 5, 'P1', 'Silent'),
+                            (u(6, 'P1'), 6, 'P1', 'Silent'), (u(7, 'P1'), 7, 'P1', 'Silent'),
+                            ('SRB.0000008.002_vs_SRB.0000008.002_complement_Pw20VD_WT', 8, 'Pw20VD_WT', None),
+                            ('X123_vs_DMSO', 9, 'P1', None)],
+                           columns=['uniquecontrast', 'compound', 'plate', 'activity'])
+        rep['compound'] = rep['compound'].map(lambda i: f'SRB-000000{i}')
+        uc2mbid = pd.Series({u(i, p): f'SRB-000000{i}-001' for i, p in [(1, 'P1'), (1, 'P2'), (2, 'P1'), (2, 'P2'),
+                                                                        (3, 'P1'), (4, 'P1'), (5, 'P1'), (6, 'P1'), (7, 'P1')]})
+        out = px.silent_experiments(rep, set(rep['uniquecontrast']) - {u(7, 'P1')}, {u(2, 'P1'), u(3, 'P1')}, uc2mbid,
+                                    {f'SRB-000000{i}' for i in (1, 2, 3, 4, 5, 7, 8, 9)}, {'SRB-0000004-001'}, {'SRB-0000005'})
+        # A (both experiments), C, H (the id from the contrast) and K (no id), in batch order
+        self.assertEqual(out[['molecule_batch_id', 'compound', 'plate']].fillna('').values.tolist(),
+                         [['SRB-0000001-001', 'SRB-0000001', 'P1'], ['SRB-0000001-001', 'SRB-0000001', 'P2'],
+                          ['SRB-0000003-001', 'SRB-0000003', 'P1'], ['SRB-0000008-002', 'SRB-0000008', 'Pw20VD_WT'],
+                          ['', 'SRB-0000009', 'P1']])
+        # the REPORT activity stays as it is
+        self.assertEqual(out['activity'].fillna('').tolist(), ['Silent', 'Single (1)', 'Silent', '', ''])
 
 
 class TestValidationTargetRows(unittest.TestCase):
@@ -3475,6 +3543,9 @@ class TestUbiSection(unittest.TestCase):
         self.assertIn('if (UBI) placeUbi();', html)
         # the overlay names the genes without a site in the plot
         self.assertIn('n.textContent = "no site: " + um.miss.join(", ");', html)
+        # a "-" row (a batch with no hit): no row gene in the legend or in the overlay
+        self.assertIn("significant up' + (r.gene === \"-\" ? '' : '<span class=\"udot\"", html)
+        self.assertIn('(g === "-" ? [] : [g]).concat(volPins.filter(', html)
         # the site file of a plot, loaded when a row shows it
         self.assertIn('s.src = UBI.base + "/upos/" + fn.replace(/[.]svg$/, "") + ".js";', html)
         # the genes of the plots join the volcano search

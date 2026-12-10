@@ -89,6 +89,15 @@ Three classes: **`PARAMS`** (reads `config.yaml`), **`DATA`** (loads raw inputs)
   comes from the `compounds_df` rows of the contrast, so a contrast with no panel row gives no row. Saved as
   `compound_table.parquet`; a checkpoint from before 2026-11-12 has none, so the tab stays empty until a build
   with `IFACE_OVERWRITE: true`.
+- **`silent_df`** (2026-12-09, user request) — the experiments of the batches with no hit, one Compound tab "-" row
+  per batch (`silent_experiments`). An experiment has a hit when it has a significant-down gene (`_hit`) and its
+  REPORT activity is not `Silent`; a batch with no such experiment is silent. Out: the experiments that `meas` did
+  not measure, the compounds outside `chemlib`, the controls and contaminants, and the tested-target batches
+  (`compound_table`). The batch id comes from `batch_ids`: the df_raw id of the contrast (`_uc2mbid`), else the
+  contrast name when it starts with the compound (the part before `_vs_`, with `-` for `.`), else NaN (the
+  compound is then the key). Columns: `molecule_batch_id`, `compound`, `plate`, `uniquecontrast`, `activity` (the
+  REPORT value), `n_genes`, the `chemlib` columns. Saved as `silent_df.parquet`; a checkpoint from before
+  2026-12-09 has none, so the tab has no "-" row until a build with `IFACE_OVERWRITE: true`.
 
 ### `IFACE_OVERWRITE` (the big switch)
 
@@ -339,6 +348,16 @@ rounded to step multiples, so round handle values land **exactly** — MS step =
   always has its volcano in the open row. A suffix that is not in `__VALIDATION_SUFFIXES__` never
   matches, so it shows a red cross. Default order (`ctOrderDef`): the tested targets in their build order, then
   the other rows by `mbid|gene` (code-unit order, fast). `ctThumb[compound]` = the first image key `t[1]`.
+- **"-" rows** (2026-12-09, user request "a hyphen (-) under the gene column"): `plot_3d_interface(silent_df=)`
+  adds `custom['-']`, one panel entry per batch of `silent_df`, with one plate row per experiment: `pl[1] = ''`
+  (no logfc), `pl[3] = 'Silent'`, `pl[6] = 0`, `pl[9] = null` (no ring), `pl[10] = pl[11] = 0`. The volcano pass,
+  `image_vk`, the `gpos/` files and `panels.json` take these entries as any other. The page data writes them to
+  `__SILENT__`, not to `__GENE_COMPOUNDS__`, so the Explorer does not change. `ctBuild` reads
+  `GC = Object.assign({"-": __SILENT__}, GENE_COMPOUNDS)`, so each batch gives one row with gene "-" (Primary ✓
+  from a primary-plate experiment), and only the Silent box shows it (config `ACTIVITY_DEFAULTS` leaves it
+  unticked at load). The labels skip an empty logfc; `ctTextOrder` puts "-" with the empty cells, last; an open "-"
+  row with ubiquitinomics plots shows no row gene in the legend or the overlay (`ubiMarks`). Config
+  `COMPOUND_SILENT_ROWS: false` gives `silent_df=None`, so the page has no "-" row.
 - **Report columns** (2026-12-01, user decision): `__COMPOUND_TABLE__ = {cols, rep, rows: [[mbid, gene, compound,
   codes, next_step, comment]], page}`. `rep[j]` = the place of column j in `codes`, or -1 for a plate column; a
   `cols` name is a report column when its lower case is in `fn.REPORT_STATUS_COLUMNS` (wt, ko_1, ko_2, bind_1,
@@ -356,7 +375,8 @@ rounded to step multiples, so round handle values land **exactly** — MS step =
   request 2026-12-09) with "all" / "none" (they set every key of `ctTicked`): `ctVisible` keeps a row when
   `(aP & mP) || (aV & mv)`, where `mP` / `mV` = `tick` (the `ctLevelBit` of each ticked key, so `CT_NOLVL` only when
   "no level" is ticked) when its Plates box is ticked, else 0, and `mv` = `mV` only
-  when `r.vt` (a ✓ in a status column other than Primary: `ctRank(r, j) === 0`; set in `ctBuild`), else 0
+  when `r.vt` (a ✓ in a status column other than Primary: `ctRank(r, j) === 0`; set in `ctBuild`) or the row is a
+  "-" row (2026-12-09), else 0
   (user request 2026-12-09: the validation box keeps only the rows with a validation ✓; the primary box still
   adds its rows; `ctPlateHit` and the pinned-plate test `r.pv` get `mv` too), and when the
   devalidated box `#cmp-dv` is ticked or `r.dv` is 0 (`r.dv` = the compound is in `cmpDevalidatedSet`, the
@@ -617,6 +637,9 @@ while `valCatShown.rest` is false. The `.iface` session does not save `valCatSho
   (a hit that has no activity in its report, or a tested target that has no experiment in the page). `true`/absent
   ticks it, so these rows show. `false` unticks it, so the page hides these rows until you tick it. `build_interface`
   passes it as `plot_3d_interface(activity_no_level=)`, which injects `__ACTIVITY_NO_LEVEL__`.
+- **`COMPOUND_SILENT_ROWS`** (2026-12-09) — `true`/absent: the Compound tab has a "-" row for each batch with no
+  hit, under the Silent Activity box. `false`: `build_interface` passes `silent_df=None`, so the page has no such
+  row and no volcano for it.
 - **`LABELS_ON`** — the state of the Labels eye toggle when the page opens. `true`/absent shows all gene labels.
   `false` shows only the labels of FBXO31-dependent and pinned genes. The toggle still works in the page.
   `build_interface` passes it as `plot_3d_interface(labels_default_on=)`, which injects `__LABELS_DEFAULT_ON__`.

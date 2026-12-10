@@ -61,6 +61,9 @@ def make_df_raw_ms(out, rng):
     #     -> primary-screen attach must flag that row is_primary and link it into the Pw10/Pw11 stems.
     _prm = (df['compound'] == _c6) & (df['genes'] == _g0) & (df['MSPlate'] == 'Pw00')
     df.loc[_prm, ['logfc', 'pvalue', 'adjpval', 'significant']] = [-6.0, 1e-6, 1e-5, 1.0]
+    #   * A silent compound (the last one): no significant gene on any plate
+    #     -> the Compound tab shows its batch as one "-" row with its 9 volcanoes (2026-12-09).
+    df.loc[df['compound'] == COMPOUNDS[-1], 'significant'] = 0.0
     df = df[~((df['compound'] == _c6) & (df['MSPlate'] == 'Pw11KO'))].reset_index(drop=True)
     df = df[['MoleculeBatchID', 'MSPlate', 'genes', 'pg', 'logfc', 'pvalue',
              'adjpval', 'significant', 'uniquecontrast', 'compound', 'batch']]

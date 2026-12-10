@@ -1390,13 +1390,13 @@ _INTERFACE_INJECT = '''
     <div class="cmp-line cmp-filters">
       <span class="cmp-flab">Plates</span>
       <label title="the rows whose gene went down significantly in a primary-screen experiment of the batch; an open row shows the primary-screen volcanoes"><input type="checkbox" id="cmp-prim" checked>primary</label>
-      <label title="the rows with a tick in a validation column (every status column but Primary: a YES in the validation report); an open row shows the validation and the primary-screen volcanoes"><input type="checkbox" id="cmp-val" checked>validation</label>
+      <label title="the rows with a tick in a validation column (every status column but Primary: a YES in the validation report), and the '-' rows with a validation-plate experiment; an open row shows the validation and the primary-screen volcanoes"><input type="checkbox" id="cmp-val" checked>validation</label>
       <label title="only the rows whose gene went down significantly on a plate that the Explorer Plates filter ticks (a link with Plate= ticks this box); an open row shows only the volcanoes of these plates"><input type="checkbox" id="cmp-pl">Explorer plates<span id="cmp-pln"></span></label>
       <span class="disp-sep cmp-dv">|</span>
       <span class="cmp-flab cmp-dv">Compounds</span>
       <label class="cmp-dv" title="the compounds of the devalidated list (the Explorer Validation filter); untick to hide their rows"><input type="checkbox" id="cmp-dv" checked>devalidated</label>
       <span class="disp-sep">|</span>
-      <span class="cmp-flab" title="the number of genes that an experiment significantly down-modulated, in buckets; a row shows when one of its hits (or tested-target experiments) on a ticked plate kind has a ticked level">Activity</span>
+      <span class="cmp-flab" title="the number of genes that an experiment significantly down-modulated, in buckets; a row shows when one of its hits (or tested-target experiments) on a ticked plate kind has a ticked level; Silent: the '-' rows, the batches with no hit">Activity</span>
       <span class="cmp-an"><span data-a="all">all</span> / <span data-a="none">none</span></span>
       <span id="cmp-acts"></span>
       <span class="disp-sep cmp-hot">|</span>
@@ -2400,7 +2400,7 @@ _INTERFACE_INJECT = '''
           var ns = pl[6] ? ' <span class="vns">not significant</span>' : '';
           var lbl = lead ? 'primary screen' : (valSufOf(pl[0]) || pl[0]);
           return '<div class="vcell' + (pl[6] ? ' vcomp' : '') + (lead ? ' vprimary' : '') + '" data-vk="' + (pl[7] || '') + '">'
-               + '<div class="vlabel">' + lbl + ' (logfc ' + pl[1] + ')' + act + ns + '</div>'
+               + '<div class="vlabel">' + lbl + (pl[1] ? ' (logfc ' + pl[1] + ')' : '') + act + ns + '</div>'
                + volEl(pl, gene) + '</div>';
         }
         var groups = {}, gorder = [];
@@ -2426,7 +2426,7 @@ _INTERFACE_INJECT = '''
           var ng = pl[4] ? ' (' + pl[4] + ' genes)' : '';
           var cid = pl[5] || cmp;   // MoleculeBatchID (per plate) when available, else compound
           html += '<div class="vlabel">' + gene + ' · ' + cid + ' · '
-                + pl[0] + act + ' (logfc ' + pl[1] + ')' + ng
+                + pl[0] + act + (pl[1] ? ' (logfc ' + pl[1] + ')' : '') + ng
                 + (pl[6] ? ' <span class="vns">not significant</span>' : '') + '</div>';
           html += volEl(pl, gene);
         });
@@ -2672,15 +2672,16 @@ _INTERFACE_INJECT = '''
       if (UBI) placeUbi();
     }
     // The sites on one ubiquitinomics plot: marks [{s, fx, fy, col}] (s = [site, logfc, log10 SE]; fractions of the
-    // image), the row's gene in red first, then the pinned genes; miss = the genes without a site. null while they load.
+    // image), the row's gene in red first (none in a "-" row), then the pinned genes; miss = the genes without a site.
+    // null while they load.
     function ubiMarks(wrap) {
       var fn = wrap.querySelector("object.vobj").getAttribute("data-ufn"), d = uposImg[fn];
       if (!d) { loadUpos(fn); return null; }
       var A = UBI.axrect, L = d.lim, g = wrap.getAttribute("data-g"), out = {marks: [], miss: []};
-      [g].concat(volPins.filter(function(p) { return p !== g; })).forEach(function(gene, k) {
+      (g === "-" ? [] : [g]).concat(volPins.filter(function(p) { return p !== g; })).forEach(function(gene) {
         if (!d.g[gene]) { out.miss.push(gene); return; }
         d.g[gene].forEach(function(s) {
-          out.marks.push({s: s, col: k ? UCOL_PIN : UCOL_ROW, fx: A[0] + (s[1] - L[0]) / (L[1] - L[0]) * (A[2] - A[0]),
+          out.marks.push({s: s, col: gene === g ? UCOL_ROW : UCOL_PIN, fx: A[0] + (s[1] - L[0]) / (L[1] - L[0]) * (A[2] - A[0]),
                           fy: 1 - (A[1] + (s[2] - L[2]) / (L[3] - L[2]) * (A[3] - A[1]))});
         });
       });
@@ -2923,8 +2924,9 @@ _INTERFACE_INJECT = '''
         return {mbid: r[0], gene: r[1], cmp: r[2], rv: r[3], nx: r[4], cm: r[5], t: null, st: 0, aP: 0, aV: 0, tgt: 1};
       });
       ctRows.forEach(function(r, i) { at[r.mbid + "|" + r.gene] = i; });
-      Object.keys(GENE_COMPOUNDS).forEach(function(g) {
-        GENE_COMPOUNDS[g].forEach(function(t) {
+      var GC = Object.assign({"-": window.__SILENT__ || []}, GENE_COMPOUNDS);   // "-": the batches with no hit
+      Object.keys(GC).forEach(function(g) {
+        GC[g].forEach(function(t) {
           if (!t || t[0] === "__META__" || !isPaged(t)) return;
           if (t[1] && !ctThumb[t[0]]) ctThumb[t[0]] = t[1];
           var by = {}, pbit = 0;
@@ -2959,7 +2961,7 @@ _INTERFACE_INJECT = '''
       for (var i = CT.rows.length; i < ctRows.length; i++) rest.push(i);
       rest.sort(function(x, y) { return key[x] < key[y] ? -1 : (key[x] > key[y] ? 1 : 0); });
       ctOrderDef = ctRows.slice(0, CT.rows.length).map(function(r) { return r.i; }).concat(rest);
-      cmpHead.innerHTML = '<tr><th class="cmp-arw"></th><th data-k="mbid">Molecule-Batch ID</th><th data-k="gene">gene</th>'
+      cmpHead.innerHTML = '<tr><th class="cmp-arw"></th><th data-k="mbid">Molecule-Batch ID</th><th data-k="gene" title="-: a batch with no hit in any experiment (tick Silent in Activity)">gene</th>'
         + CT.cols.map(function(c, j) {
             return '<th class="st" data-k="' + j + '" title="' + (CT.rep[j] < 0 ? 'from the plates' : 'from the validation report')
                  + '">' + rbEsc(c) + '</th>';
@@ -2977,7 +2979,7 @@ _INTERFACE_INJECT = '''
     function ctTextOrder(k) {   // the row indexes in the natural order of column k, then of the other text column (cached)
       if (ctKeys[k]) return ctKeys[k];
       var pad = function(s) { return String(s).toUpperCase().replace(/[0-9]+/g, function(m) { return ("0000000000" + m).slice(-10); }); };
-      var key = ctRows.map(function(r) { return (r[k] === "" ? "\\uffff" : pad(r[k])) + "|" + pad(k === "mbid" ? r.gene : r.mbid); });
+      var key = ctRows.map(function(r) { return (r[k] === "" || r[k] === "-" ? "\\uffff" : pad(r[k])) + "|" + pad(k === "mbid" ? r.gene : r.mbid); });
       var o = ctRows.map(function(r) { return r.i; });
       o.sort(function(x, y) { return key[x] < key[y] ? -1 : (key[x] > key[y] ? 1 : x - y); });
       return (ctKeys[k] = o);
@@ -3057,7 +3059,7 @@ _INTERFACE_INJECT = '''
         var r = ctRows[txt && ctSort.dir < 0 ? order[order.length - 1 - n] : order[n]], ok = true;
         for (var w = 0; w < words.length && ok; w++) ok = r.txt.indexOf(words[w]) >= 0;
         if (!ok) continue;
-        var mv = r.vt ? mV : 0;   // the validation box keeps only a row with a tick in a validation column
+        var mv = r.vt || r.gene === "-" ? mV : 0;   // the validation box keeps only a row with a tick in a validation column, or a "-" row
         r.pv = !!(cs.pl && ctPlateHit(r, mP, mv, cs.pl));   // the batch has a hit on a pinned plate
         if (cs.n && !(r.pv || cs.gene[r.gene] || cs.mb[r.mbid] || cs.cmp[r.cmp])) continue;
         if ((wPl ? ctPlateHit(r, mP, mv, ticked) : (r.aP & mP) || (r.aV & mv)) && (wD || !r.dv) && (!ctHotOn || r.hot)) out.push(r);
@@ -3086,8 +3088,8 @@ _INTERFACE_INJECT = '''
       var ix = UBI ? UBI.bat[r.mbid] || [] : [];
       if (!ix.length) return "";
       var h = '<div class="vsec">Ubiquitinomics</div><div class="ulegend"><span class="udot" style="background:' + UBI.up
-            + '"></span>significant up<span class="udot" style="background:' + UCOL_ROW + '"></span>sites of ' + rbEsc(r.gene)
-            + '</div><div class="ustem">';
+            + '"></span>significant up' + (r.gene === "-" ? '' : '<span class="udot" style="background:' + UCOL_ROW
+            + '"></span>sites of ' + rbEsc(r.gene)) + '</div><div class="ustem">';
       ix.forEach(function(i) {
         var e = UBI.exp[i];
         h += '<div class="vcell"><div class="vlabel">' + rbEsc(e[1]) + '</div><div class="uwrap" data-g="' + rbEsc(r.gene) + '">'
@@ -4616,6 +4618,7 @@ def plot_3d_interface(
     z_fit_pad=None,   # with range_sliders: z axis top = the highest shown gene + this part of the z span; None -> all genes
     dev_path=None,    # URL path of the dev site (e.g. '/dev/Px_interface/'): the page shows a DEV tag there only
     compound_table=None,   # Compound tab rows: df (molecule_batch_id, gene, compound + the report columns); None -> an empty table
+    silent_df=None,   # Compound tab "-" rows: the experiments of the batches with no hit (Px_interface.silent_experiments + n_genes, smiles); None -> none
     compound_table_columns=('Primary', 'WT', 'KO_1', 'KO_2', 'BIND_1', 'BIND_2', 'UBI', 'SHARED'),   # Compound tab status columns, in order: a REPORT_STATUS_COLUMNS name (any case) from the report, else from the plates
     compound_table_page_size=100,   # Compound tab: rows per page
     hot_targets=None,   # Compound tab Targets toggle: the hot-target genes (any case); none in the page -> no toggle
@@ -5055,6 +5058,17 @@ def plot_3d_interface(
                             '',
                         ])
                     custom[gene] = entries
+                # Compound tab "-" rows: one entry per batch with no hit; its plate rows sit under the Silent box
+                if silent_df is not None and len(silent_df):
+                    entries = [['__META__', '', '', '', '', '']]
+                    for (mb, compound), sg in silent_df.groupby(['molecule_batch_id', 'compound'], dropna=False):
+                        tasks.extend(('-', vk, len(entries), pi) for pi, vk in enumerate(sg[vkey_col]))
+                        rows = [[str(r.plate), '', '', 'Silent', str(int(r.n_genes)) if pd.notna(r.n_genes) else '',
+                                 '' if pd.isna(mb) else str(mb), 0, '', None, None, 0, 0] for r in sg.itertuples(index=False)]
+                        smi = sg['smiles'].dropna().iloc[0] if sg['smiles'].notna().any() else None
+                        entries.append([str(compound), _compound_b64(str(compound), smi), '', rows, _meta_html(str(compound)), ''])
+                    custom['-'] = entries
+                    print(f'> Compound tab: {len(entries) - 1:,} "-" rows (batches with no hit), {len(silent_df):,} volcanoes')
             else:
                 # one entry per (gene, compound), single volcano, no plate filter
                 cdf = cdf.sort_values(['gene', 'logfc'], ascending=[True, True])
@@ -5561,7 +5575,8 @@ def plot_3d_interface(
             with open(_ivk_path) as _fh:
                 image_vk = _json.load(_fh)
         if not _files <= set(image_vk):
-            image_vk = _volcano_image_vk(compounds_df[volcano_key].dropna(), _vsrc, sig_col=_scol,
+            _ucs = compounds_df[volcano_key] if silent_df is None else pd.concat([compounds_df[volcano_key], silent_df[volcano_key]])
+            image_vk = _volcano_image_vk(_ucs.dropna(), _vsrc, sig_col=_scol,
                                          xlim=volcano_xlim, size_px=volcano_size_px, stem_ymax=_ymx)
         with open(_ivk_path, 'w') as _fh:
             _json.dump(image_vk, _fh)
@@ -6029,7 +6044,8 @@ def plot_3d_interface(
         if hot_targets:
             print(f'  [hot_targets] {len(hot_set)} of {len(set(hot_targets))} hot targets are in the page')
         data_js = (
-            'window.__GENE_COMPOUNDS__ = ' + _jsp(custom if have_compounds else {}) + ';\n'
+            'window.__GENE_COMPOUNDS__ = ' + _jsp({g: e for g, e in custom.items() if g != '-'} if have_compounds else {}) + ';\n'
+            'window.__SILENT__ = ' + _jsp(custom.get('-', []) if have_compounds and silent_df is not None else []) + ';\n'
             'window.__PAGE_SIZE__ = ' + str(int(page_size)) + ';\n'
             'window.__PLATES__ = ' + _jsp(list(all_plates)) + ';\n'
             'window.__PLATE_DATES__ = ' + _jsp(_plate_dates_map) + ';\n'

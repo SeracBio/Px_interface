@@ -117,6 +117,31 @@ _Durable, aggregate memory of this repo — read at session start. Aggregate onl
   level" 423, none 0, only "no level" 5; `ACTIVITY_NO_LEVEL: false` page `tmp/out_filter_defaults`: the box starts
   unticked, load 215 = the count. Page code only: the build cell `dad5785b`, then the publish cell `5b1e9c4a` (to
   start the box unticked, set `ACTIVITY_NO_LEVEL: false` and reload the config before the build).
+- **Compound tab: "-" rows for the batches with no hit (2026-12-09, STE; user request "can we also [show] the silent
+  compounds ... a hyphen (-) under the gene column ... generate the volcanoes for these as well"; answers: "no-hit
+  batches at all", under the "Silent" box, unticked at load, controls and contaminants out "for now"; built; tests
+  192 OK; NOT built into the page, NOT published, NOT committed).** Rule (`silent_experiments`, Px_interface.py):
+  an experiment has a hit when it has a significant-down gene (`_hit`) and its REPORT activity is not `Silent`; a
+  batch with no such experiment gets one "-" row. Out: experiments that `meas` did not measure, compounds outside
+  the library, controls, contaminants, tested-target batches (`compound_table`). Batch id: `batch_ids` (the df_raw
+  id of the contrast, else the contrast name when it starts with the compound, else the compound); `_ride_along`
+  uses it too. Checkpoint `silent_df.parquet` (a checkpoint from before 2026-12-09 has none: no "-" row until an
+  `IFACE_OVERWRITE` build). Page: `custom['-']`, one entry per batch, plate rows `pl[3] = 'Silent'`, `pl[6] = 0`,
+  no logfc, no ring; the volcano pass, `image_vk`, `gpos/` and `panels.json` take it as any entry; the data goes to
+  `__SILENT__`, not `__GENE_COMPOUNDS__` (the Explorer does not change); `ctBuild` adds it as gene "-". The
+  "validation" box keeps a "-" row with a validation-plate experiment (`mv`); the gene sort puts "-" last; an open
+  "-" row with ubiquitinomics plots shows no row gene in the legend or the overlay (`ubiMarks`; else "no site: -").
+  Config `COMPOUND_SILENT_ROWS` (default `true`). Real-data scale (an estimate from the contrast names, scratchpad
+  `silent_scope*.py`): about 998 batches and about 1,041 experiments (new volcanoes), 6 batches on validation
+  plates only; `gpos/` grows by about 35 MB per site. Headless check, synthetic page `tmp_vdir/out_test` (scratchpad
+  `headless_silent.py`; the fixture's last compound has no significant gene): load 220 rows, Silent unticked; pin
+  "-": 0 rows; Silent ticked: 1 row, Primary ✓; open: 9 volcanoes (stems Pw10 and Pw11, 4 primary plates stacked),
+  all files load; a pinned gene marks all 9; sort up "-" last, down first; "validation" only 1 row; "primary" only
+  1 row with 4 volcanoes; no script error. Ubiquitinomics on a scratch page (`build_ubi_silent.py`,
+  `headless_ubi_silent.py`): the "-" row shows only "significant up" and no "no site" note; a pinned gene shows in
+  the pin colour; a normal row keeps its red sites. Known limit: a "-" experiment on a plate that the Explorer
+  plate list does not hold (a plate with no hit) cannot pass the "Explorer plates" box or a plate pin. User steps:
+  the data and build cells (build `dad5785b`) with `IFACE_OVERWRITE: true`, then the publish cell `5b1e9c4a`.
 - **Compound tab: "validation" also shows the primary volcanoes in an open row (2026-12-09, STE; user request
   "When the validation box is ticked ... show the primary volcanoes even when the primary plates are unticked
   ... when the primary is ticked but validation not, just show the primary plates"; built; tests 189 OK; NOT
@@ -3002,3 +3027,8 @@ and a *merged* cluster means either a <55px (tight, good) gap or an overlap (loo
   Activity box shows or hides the hits with no activity and the tested targets with no experiment; "none" now
   hides every row; start state from config `ACTIVITY_NO_LEVEL` (default true). Tests 190 OK; the headless counts
   match a separate count. See "Where we are now".
+- 2026-12-09 — **Compound tab "-" rows (STE; user request; built, not published).** One row with gene "-" for
+  each batch with no hit (no significant-down gene with a non-Silent REPORT activity in any experiment), its
+  volcanoes under the Silent Activity box (unticked at load); controls and contaminants out; config
+  `COMPOUND_SILENT_ROWS`; checkpoint `silent_df.parquet` (needs an `IFACE_OVERWRITE` build). Tests 192 OK; headless
+  check on synthetic pages only. See "Where we are now".

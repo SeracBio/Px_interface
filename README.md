@@ -569,6 +569,12 @@ with its panels. Compound is a table with one row per Molecule-Batch ID and gene
 - **Tested targets** (listed first): each gene that the validation reports of the batch name as the target.
 - **Significant pairs**: each gene that an experiment of the batch significantly down-modulated (the hits of the
   Explorer panel; about 374,000 rows). Where the data has no batch ID, the row shows the compound ID.
+- **"-" rows** (2026-12-09, user request): one row for each batch with no hit at all, with "-" in the gene
+  column. A batch has a hit when one of its experiments has a significant-down gene and a REPORT activity that is
+  not Silent. A "-" row shows only when the **Silent** Activity box is ticked, so it does not show at load (config
+  `ACTIVITY_DEFAULTS`). Its open row shows the volcanoes of the batch on the ticked plate kinds, with no ring. The
+  controls, the contaminants, the tested-target batches and the compounds outside the library get no "-" row.
+  Config `COMPOUND_SILENT_ROWS: false` removes the "-" rows and their volcanoes from the build.
 
 | Column | Source | It shows |
 |---|---|---|
@@ -606,7 +612,9 @@ The filter area above the table:
   "validation", the experiments of a tested target also count. As in Explorer, a condition where the gene is not
   significant does not count. The last box, "no level", is for a hit that has no activity in its report, and
   for a tested target that has no experiment in the page. Untick it to hide these rows. It starts ticked
-  (config `ACTIVITY_NO_LEVEL`). "all" and "none" tick or clear all boxes, "no level" too.
+  (config `ACTIVITY_NO_LEVEL`). "all" and "none" tick or clear all boxes, "no level" too. The "Silent" box
+  shows the "-" rows (the batches with no hit). "validation" keeps a "-" row that has a validation-plate
+  experiment. A sort on the gene column puts the "-" rows last.
 - **Targets**: a toggle with two positions. "all" shows every gene (no filter). "🔥" shows only the rows of the
   hot targets: the genes of the CSV in config `HOT_TARGETS` (column `genes`, any case), with their compounds. The
   toggle starts on "all". It does not show when no hot target is in the page.
